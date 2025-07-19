@@ -1,0 +1,24 @@
+[package]
+name = "sapi_swap"
+version = "1.0.0"
+authors = []
+
+[addresses]
+sapi_swap="_"
+owner="_"
+
+[dev-addresses]
+sapi_swap="0x111"
+owner="0xcafe"
+
+[dependencies.AptosFramework]
+git = "https://github.com/aptos-labs/aptos-framework.git"
+rev = "mainnet"
+subdir = "aptos-framework"
+
+[dependencies.AptosTokenObjects]
+git = "https://github.com/aptos-labs/aptos-framework.git"
+rev = "mainnet"
+subdir = "aptos-token-objects"
+
+[dev-dependencies]
