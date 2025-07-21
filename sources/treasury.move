@@ -49,11 +49,11 @@ module sapi_swap::treasury {
         (fungible_asset::balance(treasury.x_store), fungible_asset::balance(treasury.y_store))
     }
 
-    public fun withdraw(account: &signer, creator: address, amount_x: u64, amount_y: u64): (FungibleAsset, FungibleAsset) acquires Treasury {
+    public fun withdraw(account: &signer, amount_x: u64, amount_y: u64): (FungibleAsset, FungibleAsset) acquires Treasury {
         assert!(amount_x > 0 || amount_y > 0, EZERO_AMOUNT);
-        let account_addr = signer::address_of(account);
-        assert!(account_addr == @owner, ENOT_OWNER);
-        let treasury = borrow_global_mut<Treasury>(get_treasury_addr(&creator));
+        // let account_addr = signer::address_of(account);
+        // assert!(account_addr == @owner, ENOT_OWNER);
+        let treasury = borrow_global_mut<Treasury>(get_treasury_addr(&signer::address_of(account)));
         let treasury_signer = &object::generate_signer_for_extending(&treasury.extend_ref);
         event::emit(WithdrawEvent {
             amount_x,

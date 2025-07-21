@@ -1,6 +1,7 @@
 module sapi_swap::pool {
     use std::signer;
     use std::vector;
+    use std::option;
     use std::string::{Self, String};
     use std::table::{Self, Table};
     use aptos_std::string_utils;
@@ -18,6 +19,8 @@ module sapi_swap::pool {
     use sapi_swap::fa_helper;
     use sapi_swap::bin_math;
     use sapi_swap::fp64_math;
+    use sapi_swap::treasury;
+    use sapi_swap::dao;
     friend sapi_swap::router;
 
     const ENOT_OWNER: u64 = 0;
@@ -35,9 +38,14 @@ module sapi_swap::pool {
     const EINVALID_POSITION_IDX: u64 = 12;
     const EBIN_NOT_FOUND: u64 = 13;
     const EPOOL_NOT_FOUND: u64 = 14;
+    const EEXCEED_MAX_PERCENTAGE: u64 = 15;
+    const ECLOSEST_BIN_NOT_FOUND: u64 = 16;
+    const EINSUFFICIENT_LIQUIDITY: u64 = 17;
+    const EZERO_OUTPUT_AMOUNT: u64 = 18;
 
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
+    const SCALING_FACTOR: u128 = 1 << 64;
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
     struct Cap has key {
@@ -48,8 +56,8 @@ module sapi_swap::pool {
         reserves_x: u64,
         reserves_y: u64,
         liquidity_gross: u128,
-        fee_growth_outside_x: u128,
-        fee_growth_outside_y: u128
+        fee_growth_x: u128,
+        fee_growth_y: u128
     }
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
@@ -66,19 +74,18 @@ module sapi_swap::pool {
         collection: String,
         locked: bool,
         tree: BinsTree,
-        positions: SimpleMap<u64, Position>,
+        positions: SimpleMap<u64, vector<Position>>,
         position_idx: u64,
         extend_ref: object::ExtendRef
     }
 
-    struct Position has store {
-        idx: u64,
-        bin_ids: vector<u32>,
-        liquidity: vector<u128>,
-        fee_growth_inside_x: u128,
-        fee_owed_x: u64,
-        fee_growth_inside_y: u128,
-        fee_owed_y: u64,
+    struct Position has store, copy, drop {
+        bin_id: u32,
+        liquidity: u128,
+        fee_growth_x_checkpoint: u128,
+        fee_growth_y_checkpoint: u128,
+        fee_owed_x: u128,
+        fee_owed_y: u128,
     }
 
     #[event]
@@ -106,18 +113,39 @@ module sapi_swap::pool {
     }
 
     #[event]
-    struct CreatePositionEvent has drop, store {
+    struct CreatePositionEventV2 has drop, store {
         addr: address,
         pool_addr: address,
         position_idx: u64,
-        bin_ids: vector<u32>,
-        shares: vector<u128>,
+        positions: vector<Position>,
         reserves_x: u64,
         reserves_y: u64,
         lp_addr: address
     }
 
     #[event]
+    struct CreatePositionEvent has drop, store {
+        addr: address,
+        pool_addr: address,
+        position_idx: u64,
+        bin_ids: vector<u32>,
+        positions: vector<Position>,
+        reserves_x: u64,
+        reserves_y: u64,
+        lp_addr: address
+    }
+
+    #[event]
+    struct UpdatePositionEventV2 has drop, store {
+        addr: address,
+        pool_addr: address,
+        position_idx: u64,
+        positions: vector<Position>,
+        reserves_x: u64,
+        reserves_y: u64,
+    }
+
+     #[event]
     struct UpdatePositionEvent has drop, store {
         addr: address,
         pool_addr: address,
@@ -129,9 +157,55 @@ module sapi_swap::pool {
         reserves_y: u64,
     }
 
+    #[event]
+    struct BurnPositionEvent has drop, store {
+        addr: address,
+        pool_addr: address,
+        position_idx: u64,
+        reserves_x: u64,
+        reserves_y: u64,
+    }
+
+    #[event]
+    struct ClaimFeeEvent has drop, store {
+        addr: address,
+        pool_addr: address,
+        position_idx: u64,
+        positions: vector<Position>,
+        claim_x: u64,
+        claim_y: u64
+    }
+
+    #[event]
+    struct SwapEvent has drop, store {
+        x_in: u64,
+        x_out: u64,
+        y_in: u64,
+        y_out: u64,
+        y_for_x: bool,
+        active_bin_id: u32,
+        reserves_x: u64,
+        reserves_y: u64,
+        ts: u64
+    }
+
+    #[event]
+    struct SwapInnerEvent has drop, store {
+        bin_ids: vector<u32>,
+        volatility_accum: vector<u32>,
+        x_in: vector<u64>,
+        x_out: vector<u64>,
+        y_in: vector<u64>,
+        y_out: vector<u64>,
+        fees_x: vector<u64>,
+        fees_y: vector<u64>,
+        dao_fees_x: vector<u64>,
+        dao_fees_y: vector<u64>
+    }
+
     public fun initialize(account: &signer, max_protocol_fee: u128) {
         assert!(signer::address_of(account) == @owner, ENOT_OWNER);
-        let constructor_ref = &object::create_named_object(account, b"app");
+        let constructor_ref = &object::create_named_object(account, b"napp");
         let obj_signer = &object::generate_signer(constructor_ref);
         let extend_ref = object::generate_extend_ref(constructor_ref);
         fee_config::initialize(account, max_protocol_fee);
@@ -140,7 +214,7 @@ module sapi_swap::pool {
     }
 
     fun get_cap_addr(): address {
-        object::create_object_address(&@owner, b"app")
+        object::create_object_address(&@owner, b"napp")
     }
 
     inline fun get_cap_signer(): signer acquires Cap {
@@ -205,6 +279,8 @@ module sapi_swap::pool {
             extend_ref: object::generate_extend_ref(pool_constructor_ref),
         };
         move_to(pool_signer, pool);
+        treasury::register(pool_signer, token_x, token_y);
+        dao::register(pool_signer, token_x, token_y);
         event::emit(CreatePoolEvent {
             addr: pool_addr,
             x_addr,
@@ -272,18 +348,10 @@ module sapi_swap::pool {
         let pool_addr = object::object_address(&pool_obj);
         let pool = borrow_global_mut<Pool>(pool_addr);
         assert_is_locked(pool.locked);
-        let (refund_amount_x, refund_amount_y, liquidity) = mint_bins(pool, fungible_asset::amount(&asset_x), fungible_asset::amount(&asset_y), bin_ids, liq_x, liq_y);
-        assert!(bin_len == vector::length(&liquidity), EINVALID_OUTPUT_LEN);
+        let (refund_amount_x, refund_amount_y, positions) = mint_bins(pool, fungible_asset::amount(&asset_x), fungible_asset::amount(&asset_y), bin_ids, liq_x, liq_y);
+        assert!(bin_len == vector::length(&positions), EINVALID_OUTPUT_LEN);
         pool.position_idx = pool.position_idx + 1;
-        simple_map::add(&mut pool.positions, pool.position_idx, Position {
-            idx: pool.position_idx,
-            bin_ids,
-            liquidity,
-            fee_growth_inside_x: 0,
-            fee_owed_x: 0,
-            fee_growth_inside_y: 0,
-            fee_owed_y: 0,
-        });
+        simple_map::add(&mut pool.positions, pool.position_idx, positions);
         let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
         let aptos_token = pool_collection::mint(pool_signer, pool.collection, pool.position_idx, pool_addr);
         object::transfer(pool_signer, aptos_token, lp_addr);
@@ -291,12 +359,11 @@ module sapi_swap::pool {
         let refund_asset_y = fungible_asset::extract(&mut asset_y, refund_amount_y);
         fungible_asset::deposit(pool.x_store, asset_x);
         fungible_asset::deposit(pool.y_store, asset_y);
-        event::emit(CreatePositionEvent {
+        event::emit(CreatePositionEventV2 {
             addr: object::object_address(&aptos_token),
             pool_addr,
             position_idx: pool.position_idx,
-            bin_ids,
-            shares: liquidity,
+            positions,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
             lp_addr
@@ -304,12 +371,12 @@ module sapi_swap::pool {
         (refund_asset_x, refund_asset_y, aptos_token)
     }
 
-    fun mint_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, bin_ids: vector<u32>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<u128>) {
+    fun mint_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, bin_ids: vector<u32>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<Position>) {
         let x_unspent = amount_x;
         let y_unspent = amount_y;
         let x_used = 0;
         let y_used = 0;
-        let shares = vector::empty<u128>();
+        let positions = vector::empty<Position>();
         let i = 0;
         while(i < vector::length(&bin_ids)) {
             let bin_id = *vector::borrow(&bin_ids, i);
@@ -319,22 +386,30 @@ module sapi_swap::pool {
                     reserves_x: 0,
                     reserves_y: 0,
                     liquidity_gross: 0,
-                    fee_growth_outside_x: 0,
-                    fee_growth_outside_y: 0
+                    fee_growth_x: 0,
+                    fee_growth_y: 0
                 });
                 tree_math::add_to_tree(&mut pool.tree, bin_id);
             };
             let bin = table::borrow_mut(&mut pool.bins, bin_id);
             let (liquidity, in_amount_x, in_amount_y) = update_bin(bin, bin_id, pool.active_bin_id, pool.bin_step, *vector::borrow(&liq_x, i), *vector::borrow(&liq_y, i));
-            vector::push_back(&mut shares, liquidity);
             x_unspent = x_unspent - in_amount_x;
             y_unspent = y_unspent - in_amount_y;
             x_used = x_used + in_amount_x;
             y_used = y_used + in_amount_y;
+            let position = Position {
+                bin_id,
+                liquidity,
+                fee_growth_x_checkpoint: bin.fee_growth_x,
+                fee_growth_y_checkpoint: bin.fee_growth_y,
+                fee_owed_x: 0,
+                fee_owed_y: 0
+            };
+            vector::push_back(&mut positions, position);
             i = i + 1;
         };
         assert!(x_unspent + x_used <= amount_x && y_unspent + y_used <= amount_y, EEXCEEDED_PROVIDED_AMOUNT);
-        (x_unspent, y_unspent, shares)
+        (x_unspent, y_unspent, positions)
     }
 
     fun assert_is_locked(locked: bool) {
@@ -385,50 +460,28 @@ module sapi_swap::pool {
         liq_x: vector<u64>,
         liq_y: vector<u64>,
     ): (FungibleAsset, FungibleAsset) acquires Pool {
+        assert_is_emergency();
         let (pool_addr, position_idx) = pool_collection::get_token_data(pos_token);
         let pool = borrow_global_mut<Pool>(pool_addr);
         assert_is_locked(pool.locked);
-
-        // Borrow the position mutably
-        let position = simple_map::borrow_mut(&mut pool.positions, &position_idx);
-
-        // Validate position index
-        assert!(position.idx == position_idx, EINVALID_POSITION_IDX);
-
-        // Validate bin lengths
-        let bin_len = vector::length(&position.bin_ids);
-        assert!(bin_len == vector::length(&liq_x) && bin_len == vector::length(&liq_y), EINVALID_INPUTS_LEN);
-
-        // Validate input amounts
+        let positions = *simple_map::borrow(&pool.positions, &position_idx);
+        // assert!(position.idx == position_idx, EINVALID_POSITION_IDX);
+        let pos_len = vector::length(&positions);
+        assert!(pos_len == vector::length(&liq_x) && pos_len == vector::length(&liq_y), EINVALID_INPUTS_LEN);
         let amount_x = fungible_asset::amount(&asset_x);
         let amount_y = fungible_asset::amount(&asset_y);
         assert!(amount_x != 0 || amount_y != 0, EZERO_INPUT_AMOUNT);
-
-        // Store old liquidity shares
-        let old_shares = position.liquidity;
-
-        // Extract necessary data from position before calling modify_bins
-        let bin_ids = position.bin_ids;
-        let liquidity = position.liquidity;
-
-        // Drop the mutable reference to pool.positions by completing all operations on `position`
-        position.liquidity = liquidity;
-
         // Modify bins and update liquidity
-        let (refund_amount_x, refund_amount_y, new_liquidity) = modify_bins(
+        let (refund_amount_x, refund_amount_y, positions) = modify_bins(
             pool,
             amount_x,
             amount_y,
-            &bin_ids,
-            &liquidity,
+            positions,
             liq_x,
             liq_y
         );
 
-        // Re-borrow the position mutably to update its liquidity
-        let position = simple_map::borrow_mut(&mut pool.positions, &position_idx);
-        position.liquidity = new_liquidity;
-
+        simple_map::upsert(&mut pool.positions, position_idx, positions);
         // Extract refund assets
         let refund_asset_x = fungible_asset::extract(&mut asset_x, refund_amount_x);
         let refund_asset_y = fungible_asset::extract(&mut asset_y, refund_amount_y);
@@ -438,13 +491,11 @@ module sapi_swap::pool {
         fungible_asset::deposit(pool.y_store, asset_y);
 
         // Emit event
-        event::emit(UpdatePositionEvent {
+        event::emit(UpdatePositionEventV2 {
             addr: object::object_address(&pos_token),
             pool_addr,
-            position_idx: position.idx,
-            bin_ids: position.bin_ids,
-            old_shares,
-            new_shares: position.liquidity,
+            position_idx,
+            positions,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
         });
@@ -452,38 +503,414 @@ module sapi_swap::pool {
         (refund_asset_x, refund_asset_y)
     }
 
-    fun modify_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, bin_ids: &vector<u32>, shares: &vector<u128>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<u128>) {
+    fun modify_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, positions: vector<Position>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<Position>) {
         let x_unspent = amount_x;
         let y_unspent = amount_y;
         let x_used = 0;
         let y_used = 0;
-        let shares_copy = vector::empty<u128>();
         let i = 0;
-        while(i < vector::length(bin_ids)) {
-            let bin_id = *vector::borrow(bin_ids, i);
-            assert!(bin_id <= MAX_BIN_ID, EEXCEED_MAX_BIN_ID);
-            assert!(table::contains(&pool.bins, bin_id), EBIN_NOT_FOUND);
-            let bin = table::borrow_mut(&mut pool.bins, bin_id);
+        while(i < vector::length(&positions)) {
+            let position = vector::borrow_mut(&mut positions, i);
+            assert!(table::contains(&pool.bins, position.bin_id), EBIN_NOT_FOUND);
             let x_in = *vector::borrow(&liq_x, i); 
             let y_in = *vector::borrow(&liq_y, i);
-            let share = *vector::borrow(shares, i);
             if(x_in == 0 && y_in == 0) {
-                vector::push_back(&mut shares_copy, share);
                 i = i + 1;
                 continue;
             };
-            let (liquidity, in_amount_x, in_amount_y) = update_bin(bin, bin_id, pool.active_bin_id, pool.bin_step, x_in, y_in);
-            share = share + liquidity;
-            vector::push_back(&mut shares_copy, share);
+            let bin = table::borrow_mut(&mut pool.bins, position.bin_id);
+            update_position_fee(bin, position);
+            let (liquidity, in_amount_x, in_amount_y) = update_bin(bin, position.bin_id, pool.active_bin_id, pool.bin_step, x_in, y_in);
             x_unspent = x_unspent - in_amount_x;
             y_unspent = y_unspent - in_amount_y;
             x_used = x_used + in_amount_x;
             y_used = y_used + in_amount_y;
+            position.liquidity = position.liquidity + liquidity;
             i = i + 1;
         };
         assert!(x_unspent + x_used <= amount_x && y_unspent + y_used <= amount_y, EEXCEEDED_PROVIDED_AMOUNT);
-        (x_unspent, y_unspent, shares_copy)
+        (x_unspent, y_unspent, positions)
     }
+
+
+    
+
+    fun update_position_fee(bin: &Bin, position: &mut Position) {
+        let delta_x = bin.fee_growth_x - position.fee_growth_x_checkpoint;
+        position.fee_owed_x = position.fee_owed_x + (delta_x * position.liquidity) / SCALING_FACTOR;
+        let delta_y = bin.fee_growth_y - position.fee_growth_y_checkpoint;
+        position.fee_owed_y = position.fee_owed_y + (delta_y * position.liquidity) / SCALING_FACTOR;
+        position.fee_growth_x_checkpoint = bin.fee_growth_x;
+        position.fee_growth_y_checkpoint = bin.fee_growth_y;
+    }
+
+    public(friend) fun withdraw(
+        pos_token: Object<aptos_token::AptosToken>,
+        withdraw_percentage: vector<u64>,
+        withdraw_x: bool,
+        withdraw_y: bool,
+    ):(FungibleAsset, FungibleAsset) acquires Pool {
+        assert_is_emergency();
+        let (pool_addr, position_idx) = pool_collection::get_token_data(pos_token);
+        let pool = borrow_global_mut<Pool>(pool_addr);
+        assert_is_locked(pool.locked);
+        let positions = *simple_map::borrow(&mut pool.positions, &position_idx);
+        assert!(vector::length(&positions) == vector::length(&withdraw_percentage), EINVALID_INPUTS_LEN);
+        let (amount_x, amount_y, positions) = burn_bins(pool, positions, withdraw_percentage, withdraw_x, withdraw_y);
+        simple_map::upsert(&mut pool.positions, position_idx, positions);
+        let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
+        let asset_x = fungible_asset::withdraw(pool_signer, pool.x_store, amount_x);
+        let asset_y = fungible_asset::withdraw(pool_signer, pool.y_store, amount_y);
+        // Emit event
+        event::emit(UpdatePositionEventV2 {
+            addr: object::object_address(&pos_token),
+            pool_addr,
+            position_idx,
+            positions,
+            reserves_x: fa_helper::store_balance(pool.x_store),
+            reserves_y: fa_helper::store_balance(pool.y_store),
+        });
+
+        (asset_x, asset_y)
+
+    }
+
+    fun burn_bins(pool: &mut Pool, positions: vector<Position>, withdraw_percentage: vector<u64>, withdraw_x: bool, withdraw_y: bool): (u64, u64, vector<Position>) {
+        let amount_x = 0;
+        let amount_y = 0;
+        let i = 0;
+        while(i < vector::length(&positions)) {
+            let position = vector::borrow_mut(&mut positions, i);
+            assert!(table::contains(&pool.bins, position.bin_id), EBIN_NOT_FOUND);
+            let percentage = *vector::borrow(&withdraw_percentage, i);
+            assert!(percentage <= 10000, EEXCEED_MAX_PERCENTAGE);
+            if (
+                percentage == 0 || 
+                position.liquidity == 0 ||
+                (position.bin_id == pool.active_bin_id && (!withdraw_x || !withdraw_y)) ||
+                (position.bin_id > pool.active_bin_id && !withdraw_y) ||
+                (position.bin_id < pool.active_bin_id && !withdraw_x)
+            ) {
+                i = i + 1;
+                continue;
+            };
+
+            let share_amount = (position.liquidity * (percentage as u128)) / 10000;
+            let bin = table::borrow_mut(&mut pool.bins, position.bin_id);
+            update_position_fee(bin, position);
+            let (x_out, y_out, empty_bin) = withdraw_bin_v2(bin, share_amount);
+            if(empty_bin) {
+                // let Bin { reserves_x: _, reserves_y: _, liquidity:_, fee_growth_outside_x:_, fee_growth_outside_y:_ } = table::remove(&mut pool.bins, bin_id);
+                tree_math::remove_from_tree(&mut pool.tree, position.bin_id);
+            };
+            position.liquidity = position.liquidity - share_amount;
+            amount_x = amount_x + x_out;
+            amount_y = amount_y + y_out;
+            i = i + 1;
+        };
+        (amount_x, amount_y, positions)
+    }
+
+    fun withdraw_bin_v2(bin: &mut Bin, share: u128): (u64, u64, bool) {
+        let (amount_x, amount_y) = bin_math::get_amounts_out_from_shares(bin.reserves_x, bin.reserves_y, share, bin.liquidity_gross);
+        bin.reserves_x = bin.reserves_x - amount_x;
+        bin.reserves_y = bin.reserves_y - amount_y;
+        bin.liquidity_gross = bin.liquidity_gross - share;
+        let empty_bin = bin.reserves_x == 0 && bin.reserves_y == 0 && bin.liquidity_gross == 0;
+        (amount_x, amount_y, empty_bin)
+    }
+
+    fun withdraw_bin(bin: &mut Bin, share: u128, a: bool, b: bool): (u64, u64, bool, u128) {
+        (0, 0, false, 0)
+    }
+
+    public(friend) fun close_position(
+        pos_token: Object<aptos_token::AptosToken>,
+    ): (FungibleAsset, FungibleAsset) acquires Pool {
+        assert_is_emergency();
+        let (pool_addr, position_idx) = pool_collection::get_token_data(pos_token);
+        let pool = borrow_global_mut<Pool>(pool_addr);
+        assert_is_locked(pool.locked);
+        let positions = *simple_map::borrow(&mut pool.positions, &position_idx);
+        let withdraw_percentage = vector::empty<u64>();
+        vector::for_each(positions, |_| {
+            vector::push_back(&mut withdraw_percentage, 10000);
+        });
+        let (amount_x, amount_y, _) = burn_bins(pool, positions, withdraw_percentage, true, true);
+        simple_map::remove(&mut pool.positions, &position_idx);
+        let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
+        let asset_x = fungible_asset::withdraw(pool_signer, pool.x_store, amount_x);
+        let asset_y = fungible_asset::withdraw(pool_signer, pool.y_store, amount_y);
+        pool_collection::burn(pool_signer, pos_token);
+        // Emit event
+        event::emit(BurnPositionEvent {
+            addr: object::object_address(&pos_token),
+            pool_addr,
+            position_idx,
+            reserves_x: fa_helper::store_balance(pool.x_store),
+            reserves_y: fa_helper::store_balance(pool.y_store),
+        });
+
+        (asset_x, asset_y)
+    }
+
+    public(friend) fun claim_fees(pos_token: Object<aptos_token::AptosToken>): (FungibleAsset, FungibleAsset) acquires Pool {
+        assert_is_emergency();
+        let (pool_addr, position_idx) = pool_collection::get_token_data(pos_token);
+        let pool = borrow_global_mut<Pool>(pool_addr);
+        assert_is_locked(pool.locked);
+        let positions = *simple_map::borrow(&mut pool.positions, &position_idx);
+        let (claim_x, claim_y, positions) = claim(pool, positions);
+        event::emit(ClaimFeeEvent {
+            addr: object::object_address(&pos_token),
+            pool_addr: pool_addr,
+            position_idx,
+            positions,
+            claim_x,
+            claim_y
+        });
+        let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
+        treasury::withdraw(pool_signer, claim_x, claim_y)
+    }
+
+    fun claim(pool: &mut Pool, positions: vector<Position>): (u64, u64, vector<Position>) {
+        let amount_x = 0;
+        let amount_y = 0;
+        let i = 0;
+        while(i < vector::length(&positions)) {
+            let position = vector::borrow_mut(&mut positions, i);
+            assert!(table::contains(&pool.bins, position.bin_id), EBIN_NOT_FOUND);
+            let bin = table::borrow_mut(&mut pool.bins, position.bin_id);
+            update_position_fee(bin, position);
+            amount_x = amount_x + position.fee_owed_x;
+            amount_y = amount_y + position.fee_owed_y;
+            position.fee_owed_x = 0;
+            position.fee_owed_y = 0;
+            i = i + 1;
+        };
+        ((amount_x as u64), (amount_y as u64), positions)
+    }
+
+    public(friend) fun swap_x_for_y(pool_obj: Object<Pool>, asset: FungibleAsset): FungibleAsset acquires Pool {
+        let amount_x= fungible_asset::amount(&asset);
+        assert!(amount_x > 0, EZERO_INPUT_AMOUNT);
+        let pool_addr = object::object_address(&pool_obj);
+        let pool = borrow_global_mut<Pool>(
+            pool_addr
+        );
+        let token_y = fungible_asset::store_metadata(pool.y_store);
+        let (asset_x, asset_y) = swap_inner(pool, asset, fungible_asset::zero(token_y), false);
+        fungible_asset::destroy_zero(asset_x);
+        event::emit(SwapEvent {
+            x_in: amount_x,
+            x_out: 0,
+            y_in: 0,
+            y_out: fungible_asset::amount(&asset_y),
+            y_for_x: false,
+            active_bin_id: pool.active_bin_id,
+            reserves_x: fungible_asset::balance(pool.x_store),
+            reserves_y: fungible_asset::balance(pool.y_store),
+            ts: timestamp::now_seconds()
+        });
+        asset_y
+    }
+
+    fun swap_inner(pool: &mut Pool, asset_x: FungibleAsset, asset_y: FungibleAsset, y_for_x: bool): (FungibleAsset, FungibleAsset) {
+        assert_is_emergency();
+        assert_is_locked(pool.locked);
+        let swap_inner_event = SwapInnerEvent {
+            bin_ids: vector::empty<u32>(),
+            volatility_accum: vector::empty<u32>(),
+            x_in: vector::empty<u64>(),
+            x_out: vector::empty<u64>(),
+            y_in: vector::empty<u64>(),
+            y_out: vector::empty<u64>(),
+            fees_x: vector::empty<u64>(),
+            fees_y: vector::empty<u64>(),
+            dao_fees_x: vector::empty<u64>(),
+            dao_fees_y: vector::empty<u64>()
+        };
+        let out = 0;
+        let in = if(y_for_x) {
+            fungible_asset::amount(&asset_y)
+        } else {
+            fungible_asset::amount(&asset_x)
+        };
+        let remaining = in;
+        let fees_x = 0;
+        let fees_y = 0;
+        let dao_fees_x = 0;
+        let dao_fees_y = 0;
+        fee_config::update_references(&mut pool.fee_params, pool.active_bin_id);
+        if(!tree_math::contains(&pool.tree, pool.active_bin_id)) {
+            let bin_id_opt = tree_math::find_first_bin(&pool.tree, pool.active_bin_id, !y_for_x);
+            assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
+            let bin_id = option::destroy_some(bin_id_opt);
+            pool.active_bin_id = bin_id;
+        };
+        let active_bin_id = pool.active_bin_id;
+        loop {
+            let bin = table::borrow_mut(&mut pool.bins, active_bin_id);
+            if((y_for_x && bin.reserves_x > 0) || (!y_for_x && bin.reserves_y > 0)) {
+                let (amount_in, amount_out, exact_fee_x, exact_fee_y) = get_amounts(bin, &pool.fee_params, pool.bin_step, active_bin_id, y_for_x, remaining);
+                if(amount_out > 0) {
+                    vector::push_back(&mut swap_inner_event.bin_ids, active_bin_id);
+                    vector::push_back(&mut swap_inner_event.volatility_accum, fee_config::update_volatility_accumulator(&mut pool.fee_params, active_bin_id));
+                    remaining = remaining - amount_in;
+                    out = out + amount_out;
+                    let (protocol_fees_x, protocol_fees_y) = fee_config::get_protocol_fee_amount_x_y(&pool.fee_params, exact_fee_x, exact_fee_y);
+
+                    if(y_for_x) {
+                        if(protocol_fees_y > 0) {
+                            amount_in = amount_in - protocol_fees_y;
+                            dao_fees_y = dao_fees_y + protocol_fees_y;
+                            exact_fee_y = exact_fee_y - protocol_fees_y;
+                        };
+                        bin.reserves_x = bin.reserves_x - amount_out;
+                        bin.reserves_y = bin.reserves_y + amount_in;
+                        bin.fee_growth_y = bin.fee_growth_y + ((exact_fee_y as u128) * SCALING_FACTOR) / bin.liquidity_gross;
+                        fees_y = fees_y + exact_fee_y;
+                        vector::push_back(&mut swap_inner_event.x_out, amount_out);
+                        vector::push_back(&mut swap_inner_event.y_in, amount_in);
+                        vector::push_back(&mut swap_inner_event.fees_y, exact_fee_y);
+                        vector::push_back(&mut swap_inner_event.dao_fees_y, protocol_fees_y);
+                        // bin.fee_growth_x += (f_x * SCALING_FACTOR) / bin.liquidity_gross;
+                    } else {
+                        if(protocol_fees_x > 0) {
+                            amount_in = amount_in - protocol_fees_x;
+                            dao_fees_x = dao_fees_x + protocol_fees_x;
+                            exact_fee_x = exact_fee_x - protocol_fees_x;
+                        };
+                        bin.reserves_y = bin.reserves_y - amount_out;
+                        bin.reserves_x = bin.reserves_x + amount_in;
+                        bin.fee_growth_x = bin.fee_growth_x +  ((exact_fee_x as u128) * SCALING_FACTOR) / bin.liquidity_gross;
+                        fees_x = fees_x + exact_fee_x;
+                        vector::push_back(&mut swap_inner_event.y_out, amount_out);
+                        vector::push_back(&mut swap_inner_event.x_in, amount_in);
+                        vector::push_back(&mut swap_inner_event.fees_x, exact_fee_x);
+                        vector::push_back(&mut swap_inner_event.dao_fees_x, protocol_fees_x);
+                    };
+                };
+            };
+            if(remaining == 0) {
+                break;
+            };
+            let bin_id_opt = tree_math::find_first_bin(&pool.tree, active_bin_id, !y_for_x);
+            assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
+            let bin_id = option::destroy_some(bin_id_opt);
+            pool.active_bin_id = bin_id;
+            active_bin_id = bin_id;
+        };
+
+        assert!(out > 0, EZERO_OUTPUT_AMOUNT);
+        let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
+        let metadata_x = fungible_asset::store_metadata(pool.x_store);
+        let metadata_y = fungible_asset::store_metadata(pool.y_store);
+        let (asset_out_x, asset_out_y) = if(y_for_x) {
+            // Treasury deposit
+            treasury::deposit(
+                &signer::address_of(pool_signer), 
+                fungible_asset::zero(metadata_x), 
+                fungible_asset::withdraw(pool_signer, pool.y_store, fees_y)
+            );
+            // Dao deposit
+            dao::deposit(
+                &signer::address_of(pool_signer), 
+                fungible_asset::zero(metadata_x), 
+                fungible_asset::withdraw(pool_signer, pool.y_store, dao_fees_y)
+            );
+            // User assets
+            fungible_asset::deposit(pool.y_store, asset_y);
+            fungible_asset::destroy_zero(asset_x);
+            (
+                fungible_asset::withdraw(pool_signer, pool.x_store, out),
+                fungible_asset::zero(metadata_y)
+            )
+        } else {
+             // Treasury deposit
+            treasury::deposit(
+                &signer::address_of(pool_signer), 
+                fungible_asset::withdraw(pool_signer, pool.x_store, fees_x),
+                fungible_asset::zero(metadata_y), 
+            );
+            // Dao deposit
+            dao::deposit(
+                &signer::address_of(pool_signer), 
+                fungible_asset::withdraw(pool_signer, pool.x_store, dao_fees_x),
+                fungible_asset::zero(metadata_y), 
+            );
+            // User assets
+            fungible_asset::deposit(pool.x_store, asset_x);
+            fungible_asset::destroy_zero(asset_y);
+            (
+                fungible_asset::zero(metadata_x),
+                fungible_asset::withdraw(pool_signer, pool.y_store, out),
+            )
+        };
+        event::emit(swap_inner_event);
+        (asset_out_x, asset_out_y)
+    }
+
+     fun get_amounts(bin: &Bin, fee_params: &FeeParams, bin_step: u32, active_bin_id: u32, y_for_x: bool, amount_in: u64): (u64, u64, u64, u64) {
+        let price = bin_math::get_price_from_bin_id_fp64(active_bin_id, bin_step);
+        // Tells how much in for all reserves out
+        let (expect_out, expect_in) = if(y_for_x) {
+            let reserves_x = bin.reserves_x;
+            (reserves_x, fp64_math::div_fp64_to_u64_round_up(reserves_x, price))
+        } else {
+            let reserves_y = bin.reserves_y;
+            (reserves_y, fp64_math::div_fp64_to_u64_round_up(reserves_y, price))
+        };
+
+        let fees = fee_config::get_total_fee(fee_params);
+        let fee_amount = fee_config::get_fee_amount(expect_in, fees);
+        expect_in = expect_in + fee_amount; // add the fees with expected input
+        // handle fee + expect_in > amount
+        let (expect_out, acquired_fee) = if(amount_in >= expect_in) {
+            amount_in = expect_in;
+            (expect_out, fee_amount)
+        } else {
+            let fee_amount = fee_config::get_fee_amount_from(amount_in, fees);
+            let out = if(!y_for_x) {
+                ((((amount_in - fee_amount) as u128) * price >> 64) as u64)
+            } else {
+                (((((amount_in - fee_amount) as u128) << 64) / price) as u64)
+            };
+            if(out > expect_out) {
+                out = expect_out;
+            };
+            (out, fee_amount)
+        };
+        if(y_for_x) {
+            return (amount_in, expect_out, acquired_fee, 0)
+        };
+        (amount_in, expect_out, 0, acquired_fee)
+    }
+
+    public(friend) fun swap_y_for_x(pool_obj: Object<Pool>, asset: FungibleAsset): FungibleAsset acquires Pool {
+        let amount_y= fungible_asset::amount(&asset);
+        assert!(amount_y > 0, EZERO_INPUT_AMOUNT);
+        let pool_addr = object::object_address(&pool_obj);
+        let pool = borrow_global_mut<Pool>(
+            pool_addr
+        );
+        let token_y = fungible_asset::store_metadata(pool.y_store);
+        let (asset_x, asset_y) = swap_inner(pool, fungible_asset::zero(token_y), asset, true);
+        fungible_asset::destroy_zero(asset_y);
+        event::emit(SwapEvent {
+            x_in: 0,
+            x_out: fungible_asset::amount(&asset_x),
+            y_in: amount_y,
+            y_out: 0,
+            y_for_x: true,
+            active_bin_id: pool.active_bin_id,
+            reserves_x: fungible_asset::balance(pool.x_store),
+            reserves_y: fungible_asset::balance(pool.y_store),
+            ts: timestamp::now_seconds()
+        });
+        asset_x
+    }
+
 
     // =================== View Functions ===================
     #[view]
@@ -508,26 +935,36 @@ module sapi_swap::pool {
         object::address_to_object<Pool>(pool_addr)
     }
 
-    #[view]
-    public fun bin_reserves(pool_obj: Object<Pool>, bin_ids: vector<u32>): (vector<u64>, vector<u64>) acquires Pool {
-        let reserves_x = vector::empty<u64>();
-        let reserves_y = vector::empty<u64>();
-        let pool = borrow_global<Pool>(
-            object::object_address(&pool_obj)
-        );
-        vector::for_each(bin_ids, |bin_id| {
-            let (size_x, size_y) =   if(table::contains(&pool.bins, bin_id)) {
-                let bin = table::borrow(&pool.bins, bin_id);
-                (bin.reserves_x, bin.reserves_y)
-            } else {
-                (0, 0)
-            };
-            vector::push_back(&mut reserves_x, size_x);
-            vector::push_back(&mut reserves_y, size_y);
-        });
-        (reserves_x, reserves_y)
-    }
+    // #[view]
+    // public fun bin_reserves(pool_obj: Object<Pool>, bin_ids: vector<u32>): (vector<u64>, vector<u64>) acquires Pool {
+    //     let reserves_x = vector::empty<u64>();
+    //     let reserves_y = vector::empty<u64>();
+    //     let pool = borrow_global<Pool>(
+    //         object::object_address(&pool_obj)
+    //     );
+    //     vector::for_each(bin_ids, |bin_id| {
+    //         let (size_x, size_y) =   if(table::contains(&pool.bins, bin_id)) {
+    //             let bin = table::borrow(&pool.bins, bin_id);
+    //             (bin.reserves_x, bin.reserves_y)
+    //         } else {
+    //             (0, 0)
+    //         };
+    //         vector::push_back(&mut reserves_x, size_x);
+    //         vector::push_back(&mut reserves_y, size_y);
+    //     });
+    //     (reserves_x, reserves_y)
+    // }
 
-    #[test_only]
-    friend sapi_swap::pool_tests;
+    
+
+   
+
+    // public(friend) fun claim_fees(
+    //     pos_token: Object<aptos_token::AptosToken>
+    // ): (FungibleAsset, FungibleAsset) {
+
+    // }
+
+    // #[test_only]
+    // friend sapi_swap::pool_tests;
 }

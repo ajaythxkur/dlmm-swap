@@ -62,4 +62,8 @@ module sapi_swap::pool_collection {
         assert!(property_type == string::utf8(b"u64"), EINVALID_PROPERTY_TYPE);
         from_bcs::to_u64(property_value)
     }
+
+    public(friend) fun burn(creator: &signer, token: Object<AptosToken>) {
+        aptos_token::burn(creator, token);
+    }
 }

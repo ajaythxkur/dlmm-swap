@@ -1,5 +1,7 @@
+//// https://docs.meteora.ag/overview/products/dlmm/4-dlmm-fee-calculation
 module sapi_swap::fee_config {
     use std::signer;
+    use aptos_framework::timestamp;
     friend sapi_swap::pool;
 
     const ENOT_OWNER: u64 = 0;
@@ -58,7 +60,7 @@ module sapi_swap::fee_config {
     }
 
     // Calculate fee from included	
-    public fun get_included_fee_amount_from_net(amount: u64, base_fee: u128): u64 {
+    public fun get_fee_amount(amount: u64, base_fee: u128): u64 {
         let base_fee = (base_fee as u256);
         assert!(base_fee <= MAX_FEE, EFEE_LIMIT_EXCEED);
         let denominator = MAX_FEE - base_fee;
@@ -66,7 +68,7 @@ module sapi_swap::fee_config {
     }
 
     // Calculate fee from gross	
-    public fun get_fee_amount_from_gross(amount: u64, base_fee: u128): u64 {
+    public fun get_fee_amount_from(amount: u64, base_fee: u128): u64 {
         let base_fee = (base_fee as u256);
         assert!(base_fee <= MAX_FEE, EFEE_LIMIT_EXCEED);
         ((((amount as u256) * base_fee + (MAX_FEE - 1)) / MAX_FEE) as u64)
@@ -78,5 +80,59 @@ module sapi_swap::fee_config {
         assert!(reduction_factor <= 10000, EREDUCTION_FACTOR_LIMIT_EXCEED);
         assert!(filter_period < decay_period, EFILTER_AFTER_DECAY);
         assert!(base_fee <= (MAX_FEE as u128), EFEE_LIMIT_EXCEED);
+    }
+
+    public(friend) fun update_references(fee_params: &mut FeeParams, bin_id: u32) {
+        let current_time = timestamp::now_seconds();
+        let time_diff_last_update = current_time - fee_params.last_update_time;
+        if(time_diff_last_update >= fee_params.decay_period) {
+            // reset
+            fee_params.index_ref = bin_id;
+            fee_params.volatility_ref = 0;
+        } else if(time_diff_last_update >= fee_params.filter_period) {
+            fee_params.index_ref = bin_id;
+            fee_params.volatility_ref = compute_new_volatility_ref(fee_params);
+        };
+        fee_params.last_update_time = current_time;
+    }
+
+    fun compute_new_volatility_ref(fee_params: &FeeParams): u32 {
+        (fee_params.volatility_accumulator * fee_params.reduction_factor) / 10000
+    }
+
+    public fun get_total_fee(fee_params: &FeeParams) : u128 {
+        fee_params.base_fee + get_variable_fee(fee_params)
+    }
+
+    public fun get_variable_fee(fee_params: &FeeParams): u128 {
+        let fee = 0;
+        if(fee_params.variable_fee_control != 0) {
+            let product = (fee_params.volatility_accumulator as u128) * (fee_params.bin_step as u128);
+            fee = (product * product * (fee_params.variable_fee_control as u128) + 99) / 100;
+        };
+        fee
+    }
+
+     public(friend) fun update_volatility_accumulator(fee_params: &mut FeeParams, bin_id: u32): u32 {
+        let volatility_accum = fee_params.volatility_ref + compute_newly_introduced_volatility(fee_params.index_ref, bin_id); //* 10000;
+        if(volatility_accum > fee_params.max_volatility_accum) {
+            volatility_accum = fee_params.max_volatility_accum;
+        };
+        volatility_accum
+    }
+
+    public fun compute_newly_introduced_volatility(index_ref: u32, bin_id: u32): u32 {
+        if(bin_id > index_ref) {
+            bin_id - index_ref
+        } else {
+            index_ref - bin_id
+        }
+    }
+
+    public fun get_protocol_fee_amount_x_y(fee_params: &FeeParams, fee_x: u64, fee_y: u64) : (u64, u64) {
+        (
+            ((((fee_x as u128) * fee_params.protocol_share) / 10000) as u64), 
+            ((((fee_y as u128) * fee_params.protocol_share) / 10000) as u64)
+        )
     }
 }

@@ -1,12 +1,13 @@
 module sapi_swap::scripts {
     use std::signer::address_of;
+    use std::vector;
     use aptos_framework::object::Object;
-    use aptos_framework::fungible_asset::{Self, Metadata, FungibleAsset};
+    use aptos_framework::fungible_asset::Metadata;
     use aptos_framework::primary_fungible_store;
     use aptos_token_objects::aptos_token::AptosToken;
     use sapi_swap::router;
-    use sapi_swap::pool::{Self, Pool};
     use sapi_swap::pool_collection;
+    use sapi_swap::pool::{Self, Pool};
     use sapi_swap::fa_helper;
 
     public entry fun initialize(user: &signer, max_protocol_fee: u128) {
@@ -35,34 +36,44 @@ module sapi_swap::scripts {
         fa_helper::safe_deposit_asset(user_addr, asset_y);
     } 
 
-    // public entry fun remove_liquidity(user: &signer, token: Object<AptosToken>, share_percent: vector<u64>, amount_x_desired: u64, amount_y_desired: u64) {
-    //     let (asset_x, asset_y) = router::remove_liquidity(user, token, share_percent, amount_x_desired, amount_y_desired);
-    //     safe_deposit_asset(address_of(user), asset_x);
-    //     safe_deposit_asset(address_of(user), asset_y);
-    // }
+    public entry fun withdraw_liquidity(user: &signer, token: Object<AptosToken>, withdraw_percentage: vector<u64>, withdraw_x: bool, withdraw_y: bool, amount_x_desired: u64, amount_y_desired: u64) {
+        let (asset_x, asset_y) = router::withdraw_liquidity(user, token, withdraw_percentage, withdraw_x, withdraw_y, amount_x_desired, amount_y_desired);
+        fa_helper::safe_deposit_asset(address_of(user), asset_x);
+        fa_helper::safe_deposit_asset(address_of(user), asset_y);
+    }
 
-    // public entry fun close_position(user: &signer, token: Object<AptosToken>, amount_x_desired: u64, amount_y_desired: u64) {
-    //     let (asset_x, asset_y) = router::close_position(user, token, amount_x_desired, amount_y_desired);
-    //     safe_deposit_asset(address_of(user), asset_x);
-    //     safe_deposit_asset(address_of(user), asset_y);
-    // }
+    public entry fun remove_liquidity(user: &signer, token: Object<AptosToken>, amount_x_desired: u64, amount_y_desired: u64) {
+        let (asset_x, asset_y) = router::remove_liquidity(user, token, amount_x_desired, amount_y_desired);
+        fa_helper::safe_deposit_asset(address_of(user), asset_x);
+        fa_helper::safe_deposit_asset(address_of(user), asset_y);
+    }
 
-    // public entry fun swap_exact_x_for_y(user: &signer, pool_obj: Object<Pool>, amount_x: u64, amount_y_desired: u64) {
-    //     let (token_x, _) = pool::pool_assets(pool_obj);
-    //     let asset_y = router::swap_exact_x_for_y(pool_obj, primary_fungible_store::withdraw(user, token_x, amount_x), amount_y_desired);
-    //     safe_deposit_asset(address_of(user), asset_y);
-    // }
+    public entry fun claim_fees(user: &signer, token: Object<AptosToken>) {
+        let (asset_x, asset_y) = router::claim_fees(user, token);
+        fa_helper::safe_deposit_asset(address_of(user), asset_x);
+        fa_helper::safe_deposit_asset(address_of(user), asset_y);
+    }
 
-    // public entry fun swap_exact_y_for_x(user: &signer, pool_obj: Object<Pool>, amount_y: u64, amount_x_desired: u64) {
-    //     let (_, token_y) = pool::pool_assets(pool_obj);
-    //     let asset_x = router::swap_exact_x_for_y(pool_obj, primary_fungible_store::withdraw(user, token_y, amount_y), amount_x_desired);
-    //     safe_deposit_asset(address_of(user), asset_x);
-    // }
+    public entry fun claim_fees_multiple(user: &signer, tokens: vector<Object<AptosToken>>) {
+        let i = 0;
+        let receivers = vector::empty<address>();
+        let user_addr = address_of(user);
+        while(i < vector::length(&tokens)) {
+            vector::push_back(&mut receivers, user_addr);
+            i = i + 1;
+        };
+        router::claim_fees_multiple(user, tokens, receivers);
+    }
 
-    // public entry fun remove_liquidity_v2(user: &signer, token: Object<AptosToken>, bin_ids: vector<u32>, shares_percent: vector<u64>, amount_x_desired: u64, amount_y_desired: u64) {
-    //     let (asset_x, asset_y) = router::remove_liquidity_v2(user, token, bin_ids, shares_percent, amount_x_desired, amount_y_desired);
-    //     let user_addr = address_of(user);
-    //     safe_deposit_asset(user_addr, asset_x);
-    //     safe_deposit_asset(user_addr, asset_y);
-    // }
+    public entry fun swap_exact_x_for_y(user: &signer, pool_obj: Object<Pool>, amount_x: u64, amount_y_desired: u64) {
+        let (token_x, _) = pool::pool_assets(pool_obj);
+        let asset_y = router::swap_exact_x_for_y(pool_obj, primary_fungible_store::withdraw(user, token_x, amount_x), amount_y_desired);
+        fa_helper::safe_deposit_asset(address_of(user), asset_y);
+    }
+
+    public entry fun swap_exact_y_for_x(user: &signer, pool_obj: Object<Pool>, amount_y: u64, amount_x_desired: u64) {
+        let (_, token_y) = pool::pool_assets(pool_obj);
+        let asset_x = router::swap_exact_x_for_y(pool_obj, primary_fungible_store::withdraw(user, token_y, amount_y), amount_x_desired);
+        fa_helper::safe_deposit_asset(address_of(user), asset_x);
+    }
 }

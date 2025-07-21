@@ -1,2 +1,3 @@
 .aptos/
 build/
+/ts/node_modules

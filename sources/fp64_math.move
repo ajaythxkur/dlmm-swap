@@ -2,6 +2,7 @@ module sapi_swap::fp64_math {
 
     const EZERO_DIVISOR: u64 = 0;
     const E_U128_OVERFLOW: u64 = 1;
+    const E_U64_OVERFLOW: u64 = 2;
     // Constants
     const MAX_U128: u256 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
 
@@ -16,5 +17,19 @@ module sapi_swap::fp64_math {
         };
         assert!(mul_div_fp128 <= MAX_U128, E_U128_OVERFLOW);
         (mul_div_fp128 as u128)
+    }
+
+    public fun div_fp64_to_u64_round_up(fp64_numerator: u64, divisor: u128): u64 {
+        assert!(divisor > 0, EZERO_DIVISOR);
+        let numerator_fp128 = (fp64_numerator as u128);
+        let quotient = (numerator_fp128 << 64) / divisor;
+        let rounded_up: u128 =  if(divisor * quotient < numerator_fp128 << 64) {
+            quotient + 1
+        } else {
+            quotient
+        };
+        // Ensure it fits in u64
+        assert!(rounded_up <= 0xFFFFFFFFFFFFFFFF, E_U64_OVERFLOW);
+        (rounded_up as u64)
     }
 }

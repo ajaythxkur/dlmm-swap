@@ -6,6 +6,7 @@ module sapi_swap::bin_math {
     const ELIQUIDITY_OVERFLOW: u64 = 1;
     const EUNEXPECTED_X_FOR_LEFT_BIN: u64 = 2;
     const EUNEXPECTED_Y_FOR_RIGHT_BIN: u64 = 3;
+    const EZERO_BIN_LIQ: u64 = 4;
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
     const MIDDLE_BIN_ID: u32 = MAX_BIN_ID / 2;
@@ -66,5 +67,18 @@ module sapi_swap::bin_math {
         if(active_id < bin_id)  {
             assert!(y == 0, EUNEXPECTED_Y_FOR_RIGHT_BIN);
         };
+    }
+
+    public fun get_amounts_out_from_shares(reserves_x: u64, reserves_y: u64, share: u128, bin_liquidity: u128): (u64, u64) {
+        let amount_x = 0;
+        let amount_y = 0;
+        assert!(bin_liquidity != 0, EZERO_BIN_LIQ);
+        if(reserves_x > 0) {
+            amount_x = ((share * (reserves_x as u128) / bin_liquidity) as u64);
+        };
+        if(reserves_y > 0) {
+            amount_y = ((share * (reserves_y as u128) / bin_liquidity) as u64);
+        };
+        (amount_x, amount_y)
     }
 }
