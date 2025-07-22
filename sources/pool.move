@@ -46,6 +46,7 @@ module sapi_swap::pool {
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
     const SCALING_FACTOR: u128 = 1 << 64;
+    const APP_SEED: vector<u8> = b"dapp";
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
     struct Cap has key {
@@ -205,7 +206,7 @@ module sapi_swap::pool {
 
     public fun initialize(account: &signer, max_protocol_fee: u128) {
         assert!(signer::address_of(account) == @owner, ENOT_OWNER);
-        let constructor_ref = &object::create_named_object(account, b"napp");
+        let constructor_ref = &object::create_named_object(account, APP_SEED);
         let obj_signer = &object::generate_signer(constructor_ref);
         let extend_ref = object::generate_extend_ref(constructor_ref);
         fee_config::initialize(account, max_protocol_fee);
@@ -214,7 +215,7 @@ module sapi_swap::pool {
     }
 
     fun get_cap_addr(): address {
-        object::create_object_address(&@owner, b"napp")
+        object::create_object_address(&@owner, APP_SEED)
     }
 
     inline fun get_cap_signer(): signer acquires Cap {
@@ -532,9 +533,6 @@ module sapi_swap::pool {
         (x_unspent, y_unspent, positions)
     }
 
-
-    
-
     fun update_position_fee(bin: &Bin, position: &mut Position) {
         let delta_x = bin.fee_growth_x - position.fee_growth_x_checkpoint;
         position.fee_owed_x = position.fee_owed_x + (delta_x * position.liquidity) / SCALING_FACTOR;
@@ -598,7 +596,7 @@ module sapi_swap::pool {
             let share_amount = (position.liquidity * (percentage as u128)) / 10000;
             let bin = table::borrow_mut(&mut pool.bins, position.bin_id);
             update_position_fee(bin, position);
-            let (x_out, y_out, empty_bin) = withdraw_bin_v2(bin, share_amount);
+            let (x_out, y_out, empty_bin) = withdraw_bin(bin, share_amount);
             if(empty_bin) {
                 // let Bin { reserves_x: _, reserves_y: _, liquidity:_, fee_growth_outside_x:_, fee_growth_outside_y:_ } = table::remove(&mut pool.bins, bin_id);
                 tree_math::remove_from_tree(&mut pool.tree, position.bin_id);
@@ -611,17 +609,13 @@ module sapi_swap::pool {
         (amount_x, amount_y, positions)
     }
 
-    fun withdraw_bin_v2(bin: &mut Bin, share: u128): (u64, u64, bool) {
+    fun withdraw_bin(bin: &mut Bin, share: u128): (u64, u64, bool) {
         let (amount_x, amount_y) = bin_math::get_amounts_out_from_shares(bin.reserves_x, bin.reserves_y, share, bin.liquidity_gross);
         bin.reserves_x = bin.reserves_x - amount_x;
         bin.reserves_y = bin.reserves_y - amount_y;
         bin.liquidity_gross = bin.liquidity_gross - share;
         let empty_bin = bin.reserves_x == 0 && bin.reserves_y == 0 && bin.liquidity_gross == 0;
         (amount_x, amount_y, empty_bin)
-    }
-
-    fun withdraw_bin(bin: &mut Bin, share: u128, a: bool, b: bool): (u64, u64, bool, u128) {
-        (0, 0, false, 0)
     }
 
     public(friend) fun close_position(
@@ -661,6 +655,7 @@ module sapi_swap::pool {
         assert_is_locked(pool.locked);
         let positions = *simple_map::borrow(&mut pool.positions, &position_idx);
         let (claim_x, claim_y, positions) = claim(pool, positions);
+        simple_map::upsert(&mut pool.positions, position_idx, positions);
         event::emit(ClaimFeeEvent {
             addr: object::object_address(&pos_token),
             pool_addr: pool_addr,
@@ -811,13 +806,13 @@ module sapi_swap::pool {
             treasury::deposit(
                 &signer::address_of(pool_signer), 
                 fungible_asset::zero(metadata_x), 
-                fungible_asset::withdraw(pool_signer, pool.y_store, fees_y)
+                fungible_asset::extract(&mut asset_y, fees_y)
             );
             // Dao deposit
             dao::deposit(
                 &signer::address_of(pool_signer), 
                 fungible_asset::zero(metadata_x), 
-                fungible_asset::withdraw(pool_signer, pool.y_store, dao_fees_y)
+                fungible_asset::extract(&mut asset_y, dao_fees_y)
             );
             // User assets
             fungible_asset::deposit(pool.y_store, asset_y);
@@ -830,13 +825,13 @@ module sapi_swap::pool {
              // Treasury deposit
             treasury::deposit(
                 &signer::address_of(pool_signer), 
-                fungible_asset::withdraw(pool_signer, pool.x_store, fees_x),
+                fungible_asset::extract(&mut asset_x, fees_x),
                 fungible_asset::zero(metadata_y), 
             );
             // Dao deposit
             dao::deposit(
                 &signer::address_of(pool_signer), 
-                fungible_asset::withdraw(pool_signer, pool.x_store, dao_fees_x),
+                fungible_asset::extract(&mut asset_x, dao_fees_x),
                 fungible_asset::zero(metadata_y), 
             );
             // User assets
@@ -882,9 +877,9 @@ module sapi_swap::pool {
             (out, fee_amount)
         };
         if(y_for_x) {
-            return (amount_in, expect_out, acquired_fee, 0)
+            return (amount_in, expect_out, 0, acquired_fee)
         };
-        (amount_in, expect_out, 0, acquired_fee)
+        (amount_in, expect_out, acquired_fee, 0)
     }
 
     public(friend) fun swap_y_for_x(pool_obj: Object<Pool>, asset: FungibleAsset): FungibleAsset acquires Pool {
@@ -894,8 +889,8 @@ module sapi_swap::pool {
         let pool = borrow_global_mut<Pool>(
             pool_addr
         );
-        let token_y = fungible_asset::store_metadata(pool.y_store);
-        let (asset_x, asset_y) = swap_inner(pool, fungible_asset::zero(token_y), asset, true);
+        let token_x = fungible_asset::store_metadata(pool.x_store);
+        let (asset_x, asset_y) = swap_inner(pool, fungible_asset::zero(token_x), asset, true);
         fungible_asset::destroy_zero(asset_y);
         event::emit(SwapEvent {
             x_in: 0,

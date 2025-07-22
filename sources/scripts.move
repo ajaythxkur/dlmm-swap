@@ -73,7 +73,7 @@ module sapi_swap::scripts {
 
     public entry fun swap_exact_y_for_x(user: &signer, pool_obj: Object<Pool>, amount_y: u64, amount_x_desired: u64) {
         let (_, token_y) = pool::pool_assets(pool_obj);
-        let asset_x = router::swap_exact_x_for_y(pool_obj, primary_fungible_store::withdraw(user, token_y, amount_y), amount_x_desired);
+        let asset_x = router::swap_exact_y_for_x(pool_obj, primary_fungible_store::withdraw(user, token_y, amount_y), amount_x_desired);
         fa_helper::safe_deposit_asset(address_of(user), asset_x);
     }
 }
