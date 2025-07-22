@@ -13,7 +13,7 @@ export function getBinIdFromPrice(
 }
 
 const binId = getBinIdFromPrice(
-    100000000,
+    10000,
     15,
     false    
 );

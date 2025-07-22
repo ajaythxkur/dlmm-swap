@@ -46,7 +46,7 @@ module sapi_swap::pool {
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
     const SCALING_FACTOR: u128 = 1 << 64;
-    const APP_SEED: vector<u8> = b"dapp";
+    const APP_SEED: vector<u8> = b"swap";
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
     struct Cap has key {
@@ -69,8 +69,6 @@ module sapi_swap::pool {
         bin_step: u32,
         bins: Table<u32, Bin>,
         fee_params: FeeParams,
-        fee_growth_global_x: u128,
-        fee_growth_global_y: u128,
         rewarder: RewarderManager,
         collection: String,
         locked: bool,
@@ -114,22 +112,10 @@ module sapi_swap::pool {
     }
 
     #[event]
-    struct CreatePositionEventV2 has drop, store {
-        addr: address,
-        pool_addr: address,
-        position_idx: u64,
-        positions: vector<Position>,
-        reserves_x: u64,
-        reserves_y: u64,
-        lp_addr: address
-    }
-
-    #[event]
     struct CreatePositionEvent has drop, store {
         addr: address,
         pool_addr: address,
         position_idx: u64,
-        bin_ids: vector<u32>,
         positions: vector<Position>,
         reserves_x: u64,
         reserves_y: u64,
@@ -137,23 +123,11 @@ module sapi_swap::pool {
     }
 
     #[event]
-    struct UpdatePositionEventV2 has drop, store {
-        addr: address,
-        pool_addr: address,
-        position_idx: u64,
-        positions: vector<Position>,
-        reserves_x: u64,
-        reserves_y: u64,
-    }
-
-     #[event]
     struct UpdatePositionEvent has drop, store {
         addr: address,
         pool_addr: address,
         position_idx: u64,
-        bin_ids: vector<u32>,
-        old_shares: vector<u128>,
-        new_shares: vector<u128>,
+        positions: vector<Position>,
         reserves_x: u64,
         reserves_y: u64,
     }
@@ -179,6 +153,7 @@ module sapi_swap::pool {
 
     #[event]
     struct SwapEvent has drop, store {
+        pool_addr: address,
         x_in: u64,
         x_out: u64,
         y_in: u64,
@@ -269,8 +244,6 @@ module sapi_swap::pool {
             bin_step,
             bins: table::new(),
             fee_params,
-            fee_growth_global_x: 0,
-            fee_growth_global_y: 0,
             rewarder: rewarder::create_rewarder_manager(),
             collection: collection_name,
             locked: false,
@@ -360,7 +333,7 @@ module sapi_swap::pool {
         let refund_asset_y = fungible_asset::extract(&mut asset_y, refund_amount_y);
         fungible_asset::deposit(pool.x_store, asset_x);
         fungible_asset::deposit(pool.y_store, asset_y);
-        event::emit(CreatePositionEventV2 {
+        event::emit(CreatePositionEvent {
             addr: object::object_address(&aptos_token),
             pool_addr,
             position_idx: pool.position_idx,
@@ -492,7 +465,7 @@ module sapi_swap::pool {
         fungible_asset::deposit(pool.y_store, asset_y);
 
         // Emit event
-        event::emit(UpdatePositionEventV2 {
+        event::emit(UpdatePositionEvent {
             addr: object::object_address(&pos_token),
             pool_addr,
             position_idx,
@@ -560,7 +533,7 @@ module sapi_swap::pool {
         let asset_x = fungible_asset::withdraw(pool_signer, pool.x_store, amount_x);
         let asset_y = fungible_asset::withdraw(pool_signer, pool.y_store, amount_y);
         // Emit event
-        event::emit(UpdatePositionEventV2 {
+        event::emit(UpdatePositionEvent {
             addr: object::object_address(&pos_token),
             pool_addr,
             position_idx,
@@ -697,6 +670,7 @@ module sapi_swap::pool {
         let (asset_x, asset_y) = swap_inner(pool, asset, fungible_asset::zero(token_y), false);
         fungible_asset::destroy_zero(asset_x);
         event::emit(SwapEvent {
+            pool_addr: object::object_address(&pool_obj),
             x_in: amount_x,
             x_out: 0,
             y_in: 0,
@@ -893,6 +867,7 @@ module sapi_swap::pool {
         let (asset_x, asset_y) = swap_inner(pool, fungible_asset::zero(token_x), asset, true);
         fungible_asset::destroy_zero(asset_y);
         event::emit(SwapEvent {
+            pool_addr: object::object_address(&pool_obj),
             x_in: 0,
             x_out: fungible_asset::amount(&asset_x),
             y_in: amount_y,
@@ -929,37 +904,4 @@ module sapi_swap::pool {
         assert!(exists<Pool>(pool_addr), EPOOL_NOT_FOUND);
         object::address_to_object<Pool>(pool_addr)
     }
-
-    // #[view]
-    // public fun bin_reserves(pool_obj: Object<Pool>, bin_ids: vector<u32>): (vector<u64>, vector<u64>) acquires Pool {
-    //     let reserves_x = vector::empty<u64>();
-    //     let reserves_y = vector::empty<u64>();
-    //     let pool = borrow_global<Pool>(
-    //         object::object_address(&pool_obj)
-    //     );
-    //     vector::for_each(bin_ids, |bin_id| {
-    //         let (size_x, size_y) =   if(table::contains(&pool.bins, bin_id)) {
-    //             let bin = table::borrow(&pool.bins, bin_id);
-    //             (bin.reserves_x, bin.reserves_y)
-    //         } else {
-    //             (0, 0)
-    //         };
-    //         vector::push_back(&mut reserves_x, size_x);
-    //         vector::push_back(&mut reserves_y, size_y);
-    //     });
-    //     (reserves_x, reserves_y)
-    // }
-
-    
-
-   
-
-    // public(friend) fun claim_fees(
-    //     pos_token: Object<aptos_token::AptosToken>
-    // ): (FungibleAsset, FungibleAsset) {
-
-    // }
-
-    // #[test_only]
-    // friend sapi_swap::pool_tests;
 }
