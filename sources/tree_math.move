@@ -52,8 +52,7 @@ module sapi_swap::tree_math {
 
     public fun contains(bins_tree: &BinsTree, bin_id: u32): bool {
         let default = 0;
-        let word = table::borrow_with_default(&bins_tree.layer_2, ((bin_id >> 8) as u16), &default);
-        *word & 1 << ((bin_id & 255) as u8) != 0 //	Checks if bit at position (bin_id & 255) is set in layer_2
+        *table::borrow_with_default(&bins_tree.layer_2, ((bin_id >> 8) as u16), &default) & 1 << ((bin_id & 255) as u8) != 0
     }
 
 
@@ -94,5 +93,18 @@ module sapi_swap::tree_math {
         let default_u256 = 0;
         let layer_2_from_root = ((root_index as u16) << 8) + (bit_math::significant_bit(*table::borrow_with_default(&tree.layer_1, root_index, &default_u256), search_right) as u16);
         option::some(((layer_2_from_root as u32) << 8) + (bit_math::significant_bit(*table::borrow_with_default(&tree.layer_2, layer_2_from_root, &default_u256), search_right) as u32))
+    }
+
+    #[test_only]
+    struct Storer has key { tree: BinsTree }
+
+    #[test(x=@123)]
+    public fun tree_test(x: &signer) {
+        let bin_id = 8989899;
+        let tree = create_tree();
+        add_to_tree(&mut tree, bin_id);
+        assert!(contains(&tree, bin_id), 0);
+        let storer = Storer { tree };
+        move_to(x, storer);
     }
 }

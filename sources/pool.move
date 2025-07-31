@@ -46,7 +46,7 @@ module sapi_swap::pool {
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
     const SCALING_FACTOR: u128 = 1 << 64;
-    const APP_SEED: vector<u8> = b"swap";
+    const APP_SEED: vector<u8> = b"liquiditybook";
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
     struct Cap has key {
@@ -119,7 +119,8 @@ module sapi_swap::pool {
         positions: vector<Position>,
         reserves_x: u64,
         reserves_y: u64,
-        lp_addr: address
+        lp_addr: address,
+        ts: u64
     }
 
     #[event]
@@ -130,6 +131,7 @@ module sapi_swap::pool {
         positions: vector<Position>,
         reserves_x: u64,
         reserves_y: u64,
+        ts: u64
     }
 
     #[event]
@@ -139,6 +141,7 @@ module sapi_swap::pool {
         position_idx: u64,
         reserves_x: u64,
         reserves_y: u64,
+        ts: u64
     }
 
     #[event]
@@ -177,6 +180,21 @@ module sapi_swap::pool {
         fees_y: vector<u64>,
         dao_fees_x: vector<u64>,
         dao_fees_y: vector<u64>
+    }
+
+    struct BinEntry has store, drop, copy {
+        bin_id: u32,
+        pool_addr: address,
+        reserves_x: u64,
+        reserves_y: u64,
+        liquidity_gross: u128,
+        fee_growth_x: u128,
+        fee_growth_y: u128
+    }
+
+    #[event]
+    struct BinUpdated has drop, store, copy {
+       bins: vector<BinEntry>, 
     }
 
     public fun initialize(account: &signer, max_protocol_fee: u128) {
@@ -340,12 +358,14 @@ module sapi_swap::pool {
             positions,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
-            lp_addr
+            lp_addr,
+            ts: timestamp::now_seconds()
         });
         (refund_asset_x, refund_asset_y, aptos_token)
     }
 
     fun mint_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, bin_ids: vector<u32>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<Position>) {
+        let bin_updated_event = BinUpdated { bins: vector::empty<BinEntry>() };
         let x_unspent = amount_x;
         let y_unspent = amount_y;
         let x_used = 0;
@@ -363,6 +383,8 @@ module sapi_swap::pool {
                     fee_growth_x: 0,
                     fee_growth_y: 0
                 });
+            };
+            if(!tree_math::contains(&pool.tree, bin_id)) {
                 tree_math::add_to_tree(&mut pool.tree, bin_id);
             };
             let bin = table::borrow_mut(&mut pool.bins, bin_id);
@@ -380,9 +402,19 @@ module sapi_swap::pool {
                 fee_owed_y: 0
             };
             vector::push_back(&mut positions, position);
+            vector::push_back(&mut bin_updated_event.bins, BinEntry {
+                bin_id,
+                pool_addr: object::address_from_extend_ref(&pool.extend_ref),
+                reserves_x: bin.reserves_x,
+                reserves_y: bin.reserves_y,
+                liquidity_gross: bin.liquidity_gross,
+                fee_growth_x: bin.fee_growth_x,
+                fee_growth_y: bin.fee_growth_y
+            });
             i = i + 1;
         };
         assert!(x_unspent + x_used <= amount_x && y_unspent + y_used <= amount_y, EEXCEEDED_PROVIDED_AMOUNT);
+        event::emit(bin_updated_event);
         (x_unspent, y_unspent, positions)
     }
 
@@ -472,12 +504,14 @@ module sapi_swap::pool {
             positions,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
+            ts: timestamp::now_seconds()
         });
 
         (refund_asset_x, refund_asset_y)
     }
 
     fun modify_bins(pool: &mut Pool, amount_x: u64, amount_y: u64, positions: vector<Position>, liq_x: vector<u64>, liq_y: vector<u64>): (u64, u64, vector<Position>) {
+        let bin_updated_event = BinUpdated { bins: vector::empty<BinEntry>() };
         let x_unspent = amount_x;
         let y_unspent = amount_y;
         let x_used = 0;
@@ -486,11 +520,15 @@ module sapi_swap::pool {
         while(i < vector::length(&positions)) {
             let position = vector::borrow_mut(&mut positions, i);
             assert!(table::contains(&pool.bins, position.bin_id), EBIN_NOT_FOUND);
+           
             let x_in = *vector::borrow(&liq_x, i); 
             let y_in = *vector::borrow(&liq_y, i);
             if(x_in == 0 && y_in == 0) {
                 i = i + 1;
                 continue;
+            };
+            if(!tree_math::contains(&pool.tree, position.bin_id)) {
+                tree_math::add_to_tree(&mut pool.tree, position.bin_id);
             };
             let bin = table::borrow_mut(&mut pool.bins, position.bin_id);
             update_position_fee(bin, position);
@@ -500,9 +538,19 @@ module sapi_swap::pool {
             x_used = x_used + in_amount_x;
             y_used = y_used + in_amount_y;
             position.liquidity = position.liquidity + liquidity;
+            vector::push_back(&mut bin_updated_event.bins, BinEntry {
+                bin_id: position.bin_id,
+                pool_addr: object::address_from_extend_ref(&pool.extend_ref),
+                reserves_x: bin.reserves_x,
+                reserves_y: bin.reserves_y,
+                liquidity_gross: bin.liquidity_gross,
+                fee_growth_x: bin.fee_growth_x,
+                fee_growth_y: bin.fee_growth_y
+            });
             i = i + 1;
         };
         assert!(x_unspent + x_used <= amount_x && y_unspent + y_used <= amount_y, EEXCEEDED_PROVIDED_AMOUNT);
+        event::emit(bin_updated_event);
         (x_unspent, y_unspent, positions)
     }
 
@@ -540,6 +588,7 @@ module sapi_swap::pool {
             positions,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
+            ts: timestamp::now_seconds()
         });
 
         (asset_x, asset_y)
@@ -547,6 +596,7 @@ module sapi_swap::pool {
     }
 
     fun burn_bins(pool: &mut Pool, positions: vector<Position>, withdraw_percentage: vector<u64>, withdraw_x: bool, withdraw_y: bool): (u64, u64, vector<Position>) {
+        let bin_updated_event = BinUpdated { bins: vector::empty<BinEntry>() };
         let amount_x = 0;
         let amount_y = 0;
         let i = 0;
@@ -574,11 +624,21 @@ module sapi_swap::pool {
                 // let Bin { reserves_x: _, reserves_y: _, liquidity:_, fee_growth_outside_x:_, fee_growth_outside_y:_ } = table::remove(&mut pool.bins, bin_id);
                 tree_math::remove_from_tree(&mut pool.tree, position.bin_id);
             };
+            vector::push_back(&mut bin_updated_event.bins, BinEntry {
+                bin_id: position.bin_id,
+                pool_addr: object::address_from_extend_ref(&pool.extend_ref),
+                reserves_x: bin.reserves_x,
+                reserves_y: bin.reserves_y,
+                liquidity_gross: bin.liquidity_gross,
+                fee_growth_x: bin.fee_growth_x,
+                fee_growth_y: bin.fee_growth_y
+            });
             position.liquidity = position.liquidity - share_amount;
             amount_x = amount_x + x_out;
             amount_y = amount_y + y_out;
             i = i + 1;
         };
+        event::emit(bin_updated_event);
         (amount_x, amount_y, positions)
     }
 
@@ -616,6 +676,7 @@ module sapi_swap::pool {
             position_idx,
             reserves_x: fa_helper::store_balance(pool.x_store),
             reserves_y: fa_helper::store_balance(pool.y_store),
+            ts: timestamp::now_seconds()
         });
 
         (asset_x, asset_y)
@@ -687,6 +748,7 @@ module sapi_swap::pool {
     fun swap_inner(pool: &mut Pool, asset_x: FungibleAsset, asset_y: FungibleAsset, y_for_x: bool): (FungibleAsset, FungibleAsset) {
         assert_is_emergency();
         assert_is_locked(pool.locked);
+        let bin_updated_event = BinUpdated { bins: vector::empty<BinEntry>() };
         let swap_inner_event = SwapInnerEvent {
             bin_ids: vector::empty<u32>(),
             volatility_accum: vector::empty<u32>(),
@@ -759,11 +821,21 @@ module sapi_swap::pool {
                         vector::push_back(&mut swap_inner_event.fees_x, exact_fee_x);
                         vector::push_back(&mut swap_inner_event.dao_fees_x, protocol_fees_x);
                     };
+                    vector::push_back(&mut bin_updated_event.bins, BinEntry {
+                        bin_id: active_bin_id,
+                        pool_addr: object::address_from_extend_ref(&pool.extend_ref),
+                        reserves_x: bin.reserves_x,
+                        reserves_y: bin.reserves_y,
+                        liquidity_gross: bin.liquidity_gross,
+                        fee_growth_x: bin.fee_growth_x,
+                        fee_growth_y: bin.fee_growth_y
+                    });
                 };
             };
             if(remaining == 0) {
                 break;
             };
+            event::emit(bin_updated_event);
             let bin_id_opt = tree_math::find_first_bin(&pool.tree, active_bin_id, !y_for_x);
             assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
             let bin_id = option::destroy_some(bin_id_opt);
@@ -903,5 +975,34 @@ module sapi_swap::pool {
     public fun pool_object(pool_addr: address): Object<Pool> {
         assert!(exists<Pool>(pool_addr), EPOOL_NOT_FOUND);
         object::address_to_object<Pool>(pool_addr)
+    }
+
+    #[view]
+    public fun get_bins(pool_obj: Object<Pool>, bin_ids: vector<u32>): (vector<u64>, vector<u64>, vector<u128>, vector<u128>, vector<u128>) acquires Pool {
+        let pool = borrow_global<Pool>(
+            object::object_address(&pool_obj)
+        );
+        let reserves_x = vector::empty<u64>();
+        let reserves_y = vector::empty<u64>();
+        let liquidity_gross = vector::empty<u128>();
+        let fee_growth_x = vector::empty<u128>();
+        let fee_growth_y = vector::empty<u128>();
+        vector::for_each(bin_ids, |id| {
+            if(table::contains(&pool.bins, id)) {
+                let bin = table::borrow(&pool.bins, id);
+                vector::push_back(&mut reserves_x, bin.reserves_x);
+                vector::push_back(&mut reserves_y, bin.reserves_y);
+                vector::push_back(&mut liquidity_gross, bin.liquidity_gross);
+                vector::push_back(&mut fee_growth_x, bin.fee_growth_x);
+                vector::push_back(&mut fee_growth_y, bin.fee_growth_y);
+            } else {
+                vector::push_back(&mut reserves_x, 0);
+                vector::push_back(&mut reserves_y, 0);
+                vector::push_back(&mut liquidity_gross, 0);
+                vector::push_back(&mut fee_growth_x, 0);
+                vector::push_back(&mut fee_growth_y, 0);
+            };
+        });
+        (reserves_x, reserves_y, liquidity_gross, fee_growth_x, fee_growth_y)
     }
 }
