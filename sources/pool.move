@@ -157,6 +157,9 @@ module sapi_swap::pool {
     #[event]
     struct SwapEvent has drop, store {
         pool_addr: address,
+        bin_step: u32,
+        x_addr: address,
+        y_addr: address,
         x_in: u64,
         x_out: u64,
         y_in: u64,
@@ -732,6 +735,13 @@ module sapi_swap::pool {
         fungible_asset::destroy_zero(asset_x);
         event::emit(SwapEvent {
             pool_addr: object::object_address(&pool_obj),
+            x_addr: object::object_address(
+                &fungible_asset::store_metadata(pool.x_store)
+            ),
+            y_addr: object::object_address(
+                &fungible_asset::store_metadata(pool.y_store)
+            ),
+            bin_step: pool.bin_step,
             x_in: amount_x,
             x_out: 0,
             y_in: 0,
@@ -940,6 +950,13 @@ module sapi_swap::pool {
         fungible_asset::destroy_zero(asset_y);
         event::emit(SwapEvent {
             pool_addr: object::object_address(&pool_obj),
+            x_addr: object::object_address(
+                &fungible_asset::store_metadata(pool.x_store)
+            ),
+            y_addr: object::object_address(
+                &fungible_asset::store_metadata(pool.y_store)
+            ),
+            bin_step: pool.bin_step,
             x_in: 0,
             x_out: fungible_asset::amount(&asset_x),
             y_in: amount_y,
