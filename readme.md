@@ -15,9 +15,9 @@ aptos move deploy-object --address-name sapi_swap --named-addresses owner=0xc21e
 ```
 
 ```sh
-0x9cf81b4ce1bb7711ac284583fa07c9f17d3abc2c76c0cb0b6a6c6a34dbb2b83c
+0xb8d190a8a5219172ebd476c5ce3b8085e6765878aeb9d29d9fae358fc8ccfb1f
 ```
 
 ```sh
-aptos move upgrade-object --address-name sapi_swap --object-address 0x9cf81b4ce1bb7711ac284583fa07c9f17d3abc2c76c0cb0b6a6c6a34dbb2b83c --named-addresses owner=0xc21eef93e0188165bc9f303e7f8b7f24064db5e6981d1cd092ee4a4b84ac38af --included-artifacts none
+aptos move upgrade-object --address-name sapi_swap --object-address 0xb8d190a8a5219172ebd476c5ce3b8085e6765878aeb9d29d9fae358fc8ccfb1f --named-addresses owner=0xc21eef93e0188165bc9f303e7f8b7f24064db5e6981d1cd092ee4a4b84ac38af --included-artifacts none
 ```

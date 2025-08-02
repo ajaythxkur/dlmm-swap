@@ -46,7 +46,7 @@ module sapi_swap::pool {
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
     const SCALING_FACTOR: u128 = 1 << 64;
-    const APP_SEED: vector<u8> = b"liquiditybook";
+    const APP_SEED: vector<u8> = b"joe";
 
     #[resource_group_member(group=aptos_framework::object::ObjectGroup)]
     struct Cap has key {
@@ -842,10 +842,10 @@ module sapi_swap::pool {
                     });
                 };
             };
+            event::emit(bin_updated_event);
             if(remaining == 0) {
                 break;
             };
-            event::emit(bin_updated_event);
             let bin_id_opt = tree_math::find_first_bin(&pool.tree, active_bin_id, !y_for_x);
             assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
             let bin_id = option::destroy_some(bin_id_opt);

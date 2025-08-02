@@ -40,7 +40,7 @@ module sapi_swap::pool_collection {
             collection,
             string::utf8(b"Sapi LP Position Token"),
             string::utf8(b"Position"),
-            string::utf8(b"https://app.sapi.ag/"),
+            string::utf8(b"https://pbs.twimg.com/media/GwZgrADXwAAUT76?format=jpg&name=medium"),
             property_keys,
             property_types,
             property_values,
