@@ -848,6 +848,8 @@ module sapi_swap::pool {
             };
             let bin_id_opt = tree_math::find_first_bin(&pool.tree, active_bin_id, !y_for_x);
             assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
+            std::debug::print(&active_bin_id);
+            std::debug::print(&bin_id_opt);
             let bin_id = option::destroy_some(bin_id_opt);
             pool.active_bin_id = bin_id;
             active_bin_id = bin_id;
@@ -1022,4 +1024,8 @@ module sapi_swap::pool {
         });
         (reserves_x, reserves_y, liquidity_gross, fee_growth_x, fee_growth_y)
     }
+
+    #[test_only]
+    friend sapi_swap::swap_test;
+
 }
