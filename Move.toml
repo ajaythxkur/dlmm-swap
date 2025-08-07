@@ -13,12 +13,12 @@ owner="0xcafe"
 
 [dependencies.AptosFramework]
 git = "https://github.com/aptos-labs/aptos-framework.git"
-rev = "mainnet"
+rev = "aptos-release-v1.18_fix"
 subdir = "aptos-framework"
 
 [dependencies.AptosTokenObjects]
 git = "https://github.com/aptos-labs/aptos-framework.git"
-rev = "mainnet"
+rev = "aptos-release-v1.18_fix"
 subdir = "aptos-token-objects"
 
 [dev-dependencies]

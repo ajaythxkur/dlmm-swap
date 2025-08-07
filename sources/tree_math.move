@@ -128,7 +128,7 @@ module sapi_swap::tree_math {
         add_to_tree(&mut store.tree, 16777214);
         add_to_tree(&mut store.tree, 16777213);
         let bin = find_first_bin(&store.tree, 8456838, false);
-        std::debug::print(&bin);
+        // std::debug::print(&bin);
 
         // let bin = find_first_bin(&store.tree, 8388605, false);
         // std::debug::print(&bin);

@@ -32,4 +32,18 @@ module sapi_swap::fp64_math {
         assert!(rounded_up <= 0xFFFFFFFFFFFFFFFF, E_U64_OVERFLOW);
         (rounded_up as u64)
     }
+
+    public fun mul_fp64_to_u64_round_up(fp64_num: u64, multiplier: u128) : u64 {
+        fp64_to_u64_round_up((fp64_num as u128) * multiplier)
+    }
+
+     fun fp64_to_u64_round_up(fp64_num: u128) : u64 {
+        let num_u64 = if (fp64_num << 64 != 0) {
+            (fp64_num >> 64) + 1
+        } else {
+            fp64_num >> 64
+        };
+        assert!(num_u64 <= 18446744073709551615, 902);
+        (num_u64 as u64)
+    }
 }

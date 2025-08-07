@@ -8,25 +8,27 @@ module sapi_swap::test_helper {
 
     public fun create_fungible_asset(
         creator: &signer,
-        seed: vector<u8>
+        seed: vector<u8>,
+        decimals: u8
     ): (MintRef, TransferRef, BurnRef, object::Object<Metadata>) {
         let constructor_ref = &object::create_named_object(creator, seed);
         // Create FA
-        let (mint_ref, transfer_ref, burn_ref) =  init_test_metadata_with_primary_store_enabled(constructor_ref);
+        let (mint_ref, transfer_ref, burn_ref) =  init_test_metadata_with_primary_store_enabled(constructor_ref, decimals);
         // Get FA Metadata from ConstructorRef
         let metadata = object::object_from_constructor_ref<Metadata>(constructor_ref);
         (mint_ref, transfer_ref, burn_ref, metadata)
     }
 
     public fun init_test_metadata_with_primary_store_enabled(
-        constructor_ref: &object::ConstructorRef
+        constructor_ref: &object::ConstructorRef,
+        decimals: u8
     ): (MintRef, TransferRef, BurnRef) {
         primary_fungible_store::create_primary_store_enabled_fungible_asset(
             constructor_ref,
             option::some(10000000000000000), // max supply
             string::utf8(b"TEST COIN"),
             string::utf8(b"@T"),
-            0,
+            decimals,
             string::utf8(b"http://example.com/icon"),
             string::utf8(b"http://example.com"),
         );

@@ -21,7 +21,6 @@ module sapi_swap::bin_math {
         if(distance == 0) {
             return 1 << 64 // 1
         };
-        std::debug::print(&distance);
         fp128_math::power_fp64(
             fp128_math::price_base_fp64(bin_step),
             distance,

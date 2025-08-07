@@ -426,7 +426,7 @@ module sapi_swap::pool {
     }
 
     fun update_bin(bin: &mut Bin, bin_id: u32, active_bin_id: u32, bin_step: u32, amount_x: u64, amount_y: u64): (u128, u64, u64) {
-        let price = bin_math::get_price_from_bin_id_fp64(active_bin_id, bin_step);
+        let price = bin_math::get_price_from_bin_id_fp64(bin_id, bin_step);
         let (liquidity, eff_in_x, eff_in_y) = calculate_shares_and_effective_amounts_in(bin.reserves_x, bin.reserves_y, amount_x, amount_y, price, bin.liquidity_gross);
         if(bin_id != active_bin_id) {
             bin_math::assert_correct_liq_direction(eff_in_x, eff_in_y, active_bin_id, bin_id);
@@ -793,41 +793,42 @@ module sapi_swap::pool {
         loop {
             let bin = table::borrow_mut(&mut pool.bins, active_bin_id);
             if((y_for_x && bin.reserves_x > 0) || (!y_for_x && bin.reserves_y > 0)) {
-                let (amount_in, amount_out, exact_fee_x, exact_fee_y) = get_amounts(bin, &pool.fee_params, pool.bin_step, active_bin_id, y_for_x, remaining);
-                if(amount_out > 0) {
+                let (max_in, max_out, exact_fee_x, exact_fee_y) = get_amounts(bin, &pool.fee_params, pool.bin_step, active_bin_id, y_for_x, remaining);
+               
+                if(max_out > 0) {
                     vector::push_back(&mut swap_inner_event.bin_ids, active_bin_id);
                     vector::push_back(&mut swap_inner_event.volatility_accum, fee_config::update_volatility_accumulator(&mut pool.fee_params, active_bin_id));
-                    remaining = remaining - amount_in;
-                    out = out + amount_out;
+                    remaining = remaining - max_in;
+                    out = out + max_out;
                     let (protocol_fees_x, protocol_fees_y) = fee_config::get_protocol_fee_amount_x_y(&pool.fee_params, exact_fee_x, exact_fee_y);
 
                     if(y_for_x) {
                         if(protocol_fees_y > 0) {
-                            amount_in = amount_in - protocol_fees_y;
+                            max_in = max_in - protocol_fees_y;
                             dao_fees_y = dao_fees_y + protocol_fees_y;
                             exact_fee_y = exact_fee_y - protocol_fees_y;
                         };
-                        bin.reserves_x = bin.reserves_x - amount_out;
-                        bin.reserves_y = bin.reserves_y + amount_in;
+                        bin.reserves_x = bin.reserves_x - max_out;
+                        bin.reserves_y = bin.reserves_y + max_in;
                         bin.fee_growth_y = bin.fee_growth_y + ((exact_fee_y as u128) * SCALING_FACTOR) / bin.liquidity_gross;
                         fees_y = fees_y + exact_fee_y;
-                        vector::push_back(&mut swap_inner_event.x_out, amount_out);
-                        vector::push_back(&mut swap_inner_event.y_in, amount_in);
+                        vector::push_back(&mut swap_inner_event.x_out, max_out);
+                        vector::push_back(&mut swap_inner_event.y_in, max_in);
                         vector::push_back(&mut swap_inner_event.fees_y, exact_fee_y);
                         vector::push_back(&mut swap_inner_event.dao_fees_y, protocol_fees_y);
                         // bin.fee_growth_x += (f_x * SCALING_FACTOR) / bin.liquidity_gross;
                     } else {
                         if(protocol_fees_x > 0) {
-                            amount_in = amount_in - protocol_fees_x;
+                            max_in = max_in - protocol_fees_x;
                             dao_fees_x = dao_fees_x + protocol_fees_x;
                             exact_fee_x = exact_fee_x - protocol_fees_x;
                         };
-                        bin.reserves_y = bin.reserves_y - amount_out;
-                        bin.reserves_x = bin.reserves_x + amount_in;
+                        bin.reserves_y = bin.reserves_y - max_out;
+                        bin.reserves_x = bin.reserves_x + max_in;
                         bin.fee_growth_x = bin.fee_growth_x +  ((exact_fee_x as u128) * SCALING_FACTOR) / bin.liquidity_gross;
                         fees_x = fees_x + exact_fee_x;
-                        vector::push_back(&mut swap_inner_event.y_out, amount_out);
-                        vector::push_back(&mut swap_inner_event.x_in, amount_in);
+                        vector::push_back(&mut swap_inner_event.y_out, max_out);
+                        vector::push_back(&mut swap_inner_event.x_in, max_in);
                         vector::push_back(&mut swap_inner_event.fees_x, exact_fee_x);
                         vector::push_back(&mut swap_inner_event.dao_fees_x, protocol_fees_x);
                     };
@@ -848,8 +849,6 @@ module sapi_swap::pool {
             };
             let bin_id_opt = tree_math::find_first_bin(&pool.tree, active_bin_id, !y_for_x);
             assert!(option::is_some(&bin_id_opt), ECLOSEST_BIN_NOT_FOUND);
-            std::debug::print(&active_bin_id);
-            std::debug::print(&bin_id_opt);
             let bin_id = option::destroy_some(bin_id_opt);
             pool.active_bin_id = bin_id;
             active_bin_id = bin_id;
@@ -904,40 +903,40 @@ module sapi_swap::pool {
         (asset_out_x, asset_out_y)
     }
 
-     fun get_amounts(bin: &Bin, fee_params: &FeeParams, bin_step: u32, active_bin_id: u32, y_for_x: bool, amount_in: u64): (u64, u64, u64, u64) {
+     fun get_amounts(bin: &Bin, fee_params: &FeeParams, bin_step: u32, active_bin_id: u32, swap_for_x: bool, amount_in: u64): (u64, u64, u64, u64) {
         let price = bin_math::get_price_from_bin_id_fp64(active_bin_id, bin_step);
         // Tells how much in for all reserves out
-        let (expect_out, expect_in) = if(y_for_x) {
+        let (max_out, max_in) = if(swap_for_x) {
             let reserves_x = bin.reserves_x;
-            (reserves_x, fp64_math::div_fp64_to_u64_round_up(reserves_x, price))
+            (reserves_x, fp64_math::mul_fp64_to_u64_round_up(reserves_x, price))
         } else {
             let reserves_y = bin.reserves_y;
             (reserves_y, fp64_math::div_fp64_to_u64_round_up(reserves_y, price))
         };
 
-        let fees = fee_config::get_total_fee(fee_params);
-        let fee_amount = fee_config::get_fee_amount(expect_in, fees);
-        expect_in = expect_in + fee_amount; // add the fees with expected input
-        // handle fee + expect_in > amount
-        let (expect_out, acquired_fee) = if(amount_in >= expect_in) {
-            amount_in = expect_in;
-            (expect_out, fee_amount)
+        let fee_percent = fee_config::get_total_fee(fee_params);
+        let fee_amount = fee_config::get_fee_amount(max_in, fee_percent);
+        let max_in_with_fee = max_in + fee_amount; 
+
+        let (amount_out, fee_in) = if(amount_in >= max_in_with_fee) {
+            amount_in = max_in_with_fee;
+            (max_out, fee_amount)
         } else {
-            let fee_amount = fee_config::get_fee_amount_from(amount_in, fees);
-            let out = if(!y_for_x) {
+            let fee_amount = fee_config::get_fee_amount_from(amount_in, fee_percent);
+            let out = if(!swap_for_x) {
                 ((((amount_in - fee_amount) as u128) * price >> 64) as u64)
             } else {
                 (((((amount_in - fee_amount) as u128) << 64) / price) as u64)
             };
-            if(out > expect_out) {
-                out = expect_out;
+            if(out > max_out) {
+                out = max_out;
             };
             (out, fee_amount)
         };
-        if(y_for_x) {
-            return (amount_in, expect_out, 0, acquired_fee)
+        if(!swap_for_x) {
+            return (amount_in, amount_out, fee_in, 0)
         };
-        (amount_in, expect_out, acquired_fee, 0)
+        (amount_in, amount_out, 0, fee_in)
     }
 
     public(friend) fun swap_y_for_x(pool_obj: Object<Pool>, asset: FungibleAsset): FungibleAsset acquires Pool {

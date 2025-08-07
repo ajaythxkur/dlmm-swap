@@ -59,19 +59,18 @@ module sapi_swap::fee_config {
         }
     }
 
-    // Calculate fee from included	
-    public fun get_fee_amount(amount: u64, base_fee: u128): u64 {
-        let base_fee = (base_fee as u256);
-        assert!(base_fee <= MAX_FEE, EFEE_LIMIT_EXCEED);
-        let denominator = MAX_FEE - base_fee;
-        ((((amount as u256) * base_fee + denominator - 1) / denominator) as u64)
+    public fun get_fee_amount(arg0: u64, arg1: u128) : u64 {
+        let v0 = (arg1 as u256);
+        assert!(v0 <= 100000000000000000, 105);
+        let v1 = 1000000000000000000 - v0;
+        ((((arg0 as u256) * v0 + v1 - 1) / v1) as u64)
     }
 
     // Calculate fee from gross	
-    public fun get_fee_amount_from(amount: u64, base_fee: u128): u64 {
-        let base_fee = (base_fee as u256);
-        assert!(base_fee <= MAX_FEE, EFEE_LIMIT_EXCEED);
-        ((((amount as u256) * base_fee + (MAX_FEE - 1)) / MAX_FEE) as u64)
+    public fun get_fee_amount_from(arg0: u64, arg1: u128) : u64 {
+        let v0 = (arg1 as u256);
+        assert!(v0 <= 100000000000000000, 105);
+        ((((arg0 as u256) * v0 + 999999999999999999) / 1000000000000000000) as u64)
     }
 
     fun validate_fee_params(base_fee: u128, filter_period: u64, decay_period: u64, reduction_factor: u32, protocol_share: u128) acquires FeeConfiguration {
