@@ -13,7 +13,7 @@ module sapi_swap::fee_config {
     // Constants
     const BASIS_POINTS: u128 = 10000;
     const FEE_PRECISION: u128 = 10000000000;
-    const MAX_FEE: u256 = 100000000000000; // (basis_points * fee_precision)
+    const MAX_FEE: u256 = 1000000000000000; // (basis_points * fee_precision) one zero added for 10%
 
     struct FeeConfiguration has key {
         max_protocol_fee: u128
