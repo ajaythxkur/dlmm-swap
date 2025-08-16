@@ -3,6 +3,7 @@ module sapi_swap::fee_config {
     use std::signer;
     use aptos_framework::timestamp;
     friend sapi_swap::pool;
+    use std::string;        
 
     const ENOT_OWNER: u64 = 0;
     const EFEE_LIMIT_EXCEED: u64 = 1;
@@ -13,7 +14,7 @@ module sapi_swap::fee_config {
     // Constants
     const BASIS_POINTS: u128 = 10000;
     const FEE_PRECISION: u128 = 10000000000;
-    const MAX_FEE: u256 = 1000000000000000; // (basis_points * fee_precision) one zero added for 10%
+    const MAX_FEE: u256 = 10000000000000000000; // (basis_points * fee_precision) one zero added for 10%
 
     struct FeeConfiguration has key {
         max_protocol_fee: u128
@@ -117,6 +118,7 @@ module sapi_swap::fee_config {
         if(volatility_accum > fee_params.max_volatility_accum) {
             volatility_accum = fee_params.max_volatility_accum;
         };
+        fee_params.volatility_accumulator = volatility_accum;
         volatility_accum
     }
 
@@ -133,5 +135,13 @@ module sapi_swap::fee_config {
             ((((fee_x as u128) * fee_params.protocol_share) / 10000) as u64), 
             ((((fee_y as u128) * fee_params.protocol_share) / 10000) as u64)
         )
+    }
+
+    public fun get_index_ref(fee_params: &FeeParams): u32 {
+        fee_params.index_ref
+    }
+
+    public fun get_volatility_ref(fee_params: &FeeParams): u32 {
+        fee_params.volatility_ref
     }
 }

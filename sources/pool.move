@@ -42,6 +42,7 @@ module sapi_swap::pool {
     const ECLOSEST_BIN_NOT_FOUND: u64 = 16;
     const EINSUFFICIENT_LIQUIDITY: u64 = 17;
     const EZERO_OUTPUT_AMOUNT: u64 = 18;
+    const ESAME_ASSETS: u64 = 19;
 
     // Constants
     const MAX_BIN_ID: u32 = 1 << 24;
@@ -185,6 +186,22 @@ module sapi_swap::pool {
         dao_fees_y: vector<u64>
     }
 
+    #[event]
+    struct SwapInnerEventV2 has drop, store {
+        bin_ids: vector<u32>,
+        volatility_accum: vector<u32>,
+        x_in: vector<u64>,
+        x_out: vector<u64>,
+        y_in: vector<u64>,
+        y_out: vector<u64>,
+        fees_x: vector<u64>,
+        fees_y: vector<u64>,
+        dao_fees_x: vector<u64>,
+        dao_fees_y: vector<u64>,
+        volatility_ref: vector<u32>,
+        index_ref: vector<u32>
+    }
+
     struct BinEntry has store, drop, copy {
         bin_id: u32,
         pool_addr: address,
@@ -240,6 +257,7 @@ module sapi_swap::pool {
         assert!(bin_step > 0 && bin_step < 10000, EINVALID_BIN_STEP); 
         let x_addr = object::object_address(&token_x);
         let y_addr = object::object_address(&token_y);
+        assert!(x_addr != y_addr, ESAME_ASSETS);
         let pool_seeds = *get_pool_seeds(x_addr, y_addr, base_factor, bin_step);
         let cap_signer = &get_cap_signer();
         let pool_constructor_ref = &object::create_named_object(cap_signer, pool_seeds);
@@ -339,7 +357,7 @@ module sapi_swap::pool {
     ): (FungibleAsset, FungibleAsset, Object<aptos_token::AptosToken>) acquires Pool { 
         assert_is_emergency();
         let bin_len = vector::length(&bin_ids);
-        assert!(bin_len == vector::length(&liq_x) && bin_len == vector::length(&liq_y), EINVALID_INPUTS_LEN);
+        assert!(bin_len > 0 && bin_len == vector::length(&liq_x) && bin_len == vector::length(&liq_y), EINVALID_INPUTS_LEN);
         let pool_addr = object::object_address(&pool_obj);
         let pool = borrow_global_mut<Pool>(pool_addr);
         assert_is_locked(pool.locked);
@@ -426,6 +444,9 @@ module sapi_swap::pool {
     }
 
     fun update_bin(bin: &mut Bin, bin_id: u32, active_bin_id: u32, bin_step: u32, amount_x: u64, amount_y: u64): (u128, u64, u64) {
+        if(amount_x == 0 && amount_y == 0) {
+            return (0, 0, 0)
+        };
         let price = bin_math::get_price_from_bin_id_fp64(bin_id, bin_step);
         let (liquidity, eff_in_x, eff_in_y) = calculate_shares_and_effective_amounts_in(bin.reserves_x, bin.reserves_y, amount_x, amount_y, price, bin.liquidity_gross);
         if(bin_id != active_bin_id) {
@@ -579,10 +600,14 @@ module sapi_swap::pool {
         let positions = *simple_map::borrow(&mut pool.positions, &position_idx);
         assert!(vector::length(&positions) == vector::length(&withdraw_percentage), EINVALID_INPUTS_LEN);
         let (amount_x, amount_y, positions) = burn_bins(pool, positions, withdraw_percentage, withdraw_x, withdraw_y);
+        let (claim_x, claim_y, _) = claim(pool, positions);
         simple_map::upsert(&mut pool.positions, position_idx, positions);
         let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
         let asset_x = fungible_asset::withdraw(pool_signer, pool.x_store, amount_x);
         let asset_y = fungible_asset::withdraw(pool_signer, pool.y_store, amount_y);
+        let (fees_token_x, fees_token_y) = treasury::withdraw(pool_signer, claim_x, claim_y);
+        fungible_asset::merge(&mut asset_x, fees_token_x);
+        fungible_asset::merge(&mut asset_y, fees_token_y);
         // Emit event
         event::emit(UpdatePositionEvent {
             addr: object::object_address(&pos_token),
@@ -666,11 +691,20 @@ module sapi_swap::pool {
         vector::for_each(positions, |_| {
             vector::push_back(&mut withdraw_percentage, 10000);
         });
-        let (amount_x, amount_y, _) = burn_bins(pool, positions, withdraw_percentage, true, true);
+        let (amount_x, amount_y, positions) = burn_bins(pool, positions, withdraw_percentage, true, true);
+        let (claim_x, claim_y, _) = claim(pool, positions);
+        std::debug::print(&string::utf8(b"amounts close"));
+        std::debug::print(&amount_x);
+        std::debug::print(&amount_y);
+        std::debug::print(&claim_x);
+        std::debug::print(&claim_y);
         simple_map::remove(&mut pool.positions, &position_idx);
         let pool_signer = &object::generate_signer_for_extending(&pool.extend_ref);
         let asset_x = fungible_asset::withdraw(pool_signer, pool.x_store, amount_x);
         let asset_y = fungible_asset::withdraw(pool_signer, pool.y_store, amount_y);
+        let (fees_token_x, fees_token_y) = treasury::withdraw(pool_signer, claim_x, claim_y);
+        fungible_asset::merge(&mut asset_x, fees_token_x);
+        fungible_asset::merge(&mut asset_y, fees_token_y);
         pool_collection::burn(pool_signer, pos_token);
         // Emit event
         event::emit(BurnPositionEvent {
@@ -759,7 +793,7 @@ module sapi_swap::pool {
         assert_is_emergency();
         assert_is_locked(pool.locked);
         let bin_updated_event = BinUpdated { bins: vector::empty<BinEntry>() };
-        let swap_inner_event = SwapInnerEvent {
+        let swap_inner_event = SwapInnerEventV2 {
             bin_ids: vector::empty<u32>(),
             volatility_accum: vector::empty<u32>(),
             x_in: vector::empty<u64>(),
@@ -769,7 +803,9 @@ module sapi_swap::pool {
             fees_x: vector::empty<u64>(),
             fees_y: vector::empty<u64>(),
             dao_fees_x: vector::empty<u64>(),
-            dao_fees_y: vector::empty<u64>()
+            dao_fees_y: vector::empty<u64>(),
+            volatility_ref: vector::empty<u32>(),
+            index_ref: vector::empty<u32>()
         };
         let out = 0;
         let in = if(y_for_x) {
@@ -792,19 +828,21 @@ module sapi_swap::pool {
         let active_bin_id = pool.active_bin_id;
         loop {
             let bin = table::borrow_mut(&mut pool.bins, active_bin_id);
+            std::debug::print(&active_bin_id);
             if((y_for_x && bin.reserves_x > 0) || (!y_for_x && bin.reserves_y > 0)) {
                 let (max_in, max_out, exact_fee_x, exact_fee_y) = get_amounts(bin, &pool.fee_params, pool.bin_step, active_bin_id, y_for_x, remaining);
-               
                 if(max_out > 0) {
                     vector::push_back(&mut swap_inner_event.bin_ids, active_bin_id);
                     vector::push_back(&mut swap_inner_event.volatility_accum, fee_config::update_volatility_accumulator(&mut pool.fee_params, active_bin_id));
+                    vector::push_back(&mut swap_inner_event.volatility_ref, fee_config::get_volatility_ref(&pool.fee_params));
+                    vector::push_back(&mut swap_inner_event.index_ref, fee_config::get_index_ref(&pool.fee_params));
                     remaining = remaining - max_in;
                     out = out + max_out;
                     let (protocol_fees_x, protocol_fees_y) = fee_config::get_protocol_fee_amount_x_y(&pool.fee_params, exact_fee_x, exact_fee_y);
 
                     if(y_for_x) {
+                        max_in = max_in - exact_fee_y;
                         if(protocol_fees_y > 0) {
-                            max_in = max_in - protocol_fees_y;
                             dao_fees_y = dao_fees_y + protocol_fees_y;
                             exact_fee_y = exact_fee_y - protocol_fees_y;
                         };
@@ -818,8 +856,8 @@ module sapi_swap::pool {
                         vector::push_back(&mut swap_inner_event.dao_fees_y, protocol_fees_y);
                         // bin.fee_growth_x += (f_x * SCALING_FACTOR) / bin.liquidity_gross;
                     } else {
+                        max_in = max_in - exact_fee_x;
                         if(protocol_fees_x > 0) {
-                            max_in = max_in - protocol_fees_x;
                             dao_fees_x = dao_fees_x + protocol_fees_x;
                             exact_fee_x = exact_fee_x - protocol_fees_x;
                         };
@@ -844,6 +882,7 @@ module sapi_swap::pool {
                 };
             };
             event::emit(bin_updated_event);
+            // std::debug::print(&remaining);
             if(remaining == 0) {
                 break;
             };
@@ -903,41 +942,40 @@ module sapi_swap::pool {
         (asset_out_x, asset_out_y)
     }
 
-     fun get_amounts(bin: &Bin, fee_params: &FeeParams, bin_step: u32, active_bin_id: u32, swap_for_x: bool, amount_in: u64): (u64, u64, u64, u64) {
-        let price = bin_math::get_price_from_bin_id_fp64(active_bin_id, bin_step);
-        // Tells how much in for all reserves out
-        let (max_out, max_in) = if(swap_for_x) {
-            let reserves_x = bin.reserves_x;
-            (reserves_x, fp64_math::mul_fp64_to_u64_round_up(reserves_x, price))
-        } else {
-            let reserves_y = bin.reserves_y;
-            (reserves_y, fp64_math::div_fp64_to_u64_round_up(reserves_y, price))
-        };
-
-        let fee_percent = fee_config::get_total_fee(fee_params);
-        let fee_amount = fee_config::get_fee_amount(max_in, fee_percent);
-        let max_in_with_fee = max_in + fee_amount; 
-
-        let (amount_out, fee_in) = if(amount_in >= max_in_with_fee) {
-            amount_in = max_in_with_fee;
-            (max_out, fee_amount)
-        } else {
-            let fee_amount = fee_config::get_fee_amount_from(amount_in, fee_percent);
-            let out = if(!swap_for_x) {
-                ((((amount_in - fee_amount) as u128) * price >> 64) as u64)
+        fun get_amounts(bin: &Bin, fee_params: &FeeParams, bin_step: u32, active_bin_id: u32, swap_for_x: bool, amount_in: u64): (u64, u64, u64, u64) {
+            let price = bin_math::get_price_from_bin_id_fp64(active_bin_id, bin_step);
+            // Tells how much in for all reserves out
+            let (max_out, max_in) = if(swap_for_x) {
+                let reserves_x = bin.reserves_x;
+                (reserves_x, fp64_math::mul_fp64_to_u64_round_up(reserves_x, price))
             } else {
-                (((((amount_in - fee_amount) as u128) << 64) / price) as u64)
+                let reserves_y = bin.reserves_y;
+                (reserves_y, fp64_math::div_fp64_to_u64_round_up(reserves_y, price))
             };
-            if(out > max_out) {
-                out = max_out;
+
+            let fee_percent = fee_config::get_total_fee(fee_params);
+            let fee_amount = fee_config::get_fee_amount(max_in, fee_percent);
+            let max_in_with_fee = max_in + fee_amount; 
+            let (amount_out, fee_in) = if(amount_in >= max_in_with_fee) {
+                amount_in = max_in_with_fee;
+                (max_out, fee_amount)
+            } else {
+                let fee_amount = fee_config::get_fee_amount_from(amount_in, fee_percent);
+                let out = if(!swap_for_x) {
+                    ((((amount_in - fee_amount) as u128) * price >> 64) as u64)
+                } else {
+                    (((((amount_in - fee_amount) as u128) << 64) / price) as u64)
+                };
+                if(out > max_out) {
+                    out = max_out;
+                };
+                (out, fee_amount)
             };
-            (out, fee_amount)
-        };
-        if(!swap_for_x) {
-            return (amount_in, amount_out, fee_in, 0)
-        };
-        (amount_in, amount_out, 0, fee_in)
-    }
+            if(!swap_for_x) {
+                return (amount_in, amount_out, fee_in, 0)
+            };
+            (amount_in, amount_out, 0, fee_in)
+        }
 
     public(friend) fun swap_y_for_x(pool_obj: Object<Pool>, asset: FungibleAsset): FungibleAsset acquires Pool {
         let amount_y= fungible_asset::amount(&asset);
@@ -987,6 +1025,14 @@ module sapi_swap::pool {
             object::object_address(&pool_obj)
         );
         (fungible_asset::store_metadata(pool.x_store),fungible_asset::store_metadata(pool.y_store))
+    }
+
+    #[view]
+    public fun pool_size(pool_obj: Object<Pool>): (u64, u64) acquires Pool {
+        let pool = borrow_global<Pool>(
+            object::object_address(&pool_obj)
+        );
+        (fungible_asset::balance(pool.x_store), fungible_asset::balance(pool.y_store))
     }
 
     #[view]

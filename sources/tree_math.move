@@ -43,7 +43,7 @@ module sapi_swap::tree_math {
         if(*layer2 != newlayer2) {
             *layer2 = newlayer2;
             if(newlayer2 == 0) {
-                let key1 = ((key2 >> 16) as u8);
+                let key1 = ((key2 >> 8) as u8);
                 let layer1 = table::borrow_mut_with_default(&mut bins_tree.layer_1, key1, 0);
                 let newlayer1 = *layer1 & (MAX_U256 ^ 1 << ((key2 & 255) as u8));
                 *layer1 = newlayer1;
